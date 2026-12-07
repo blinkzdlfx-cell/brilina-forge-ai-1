@@ -346,6 +346,9 @@ export function GitHubSettingsSection({
             <span>Manage or uninstall</span>
             <ExternalLink className="h-3.5 w-3.5" />
           </a>
+          <p className="w-full text-[11px] leading-relaxed text-zinc-500">
+            Disconnect removes an account link from Brilina Forge. Uninstalling the GitHub App revokes its repository access on GitHub.
+          </p>
         </div>
 
         <form onSubmit={handleLinkInstallation} className="flex flex-wrap gap-2">
