@@ -28,7 +28,7 @@ interface SidebarProps {
   onRenameChat: (id: string, newTitle: string) => void;
   onDeleteChat: (id: string) => void;
   onOpenSettings: (
-    tab?: 'general' | 'memory' | 'connected' | 'account',
+    tab?: 'general' | 'memory' | 'connected' | 'knowledge' | 'account',
   ) => void;
   onOpenAuth: () => void;
 }
