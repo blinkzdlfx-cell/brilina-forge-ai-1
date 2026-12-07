@@ -199,6 +199,8 @@ export function GitHubSettingsSection({
           accessMode: fallback?.permissionLevel || 'read-only',
         });
         setInstallationIdInput(fallback ? String(fallback.installationId) : '');
+        setRepoInput(fallback?.selectedRepo || '');
+        setBranchInput(fallback?.defaultBranch || 'main');
         if (fallback) {
           const repos = await fetchGitHubInstallRepos(authToken, fallback.installationId).catch(() => []);
           setInstallRepos(repos);
@@ -387,13 +389,22 @@ export function GitHubSettingsSection({
                     type="button"
                     onClick={() => {
                       setInstallationIdInput(String(inst.installationId));
+                      setRepoInput(inst.selectedRepo || '');
+                      setBranchInput(inst.defaultBranch || 'main');
                       onUpdateConfig({
                         ...config,
                         installationId: inst.installationId,
                         accountLogin: inst.accountLogin,
                         appInstalled: true,
+                        repo: inst.selectedRepo || '',
+                        branch: inst.defaultBranch || 'main',
                         accessMode: inst.permissionLevel,
                       });
+                      if (authToken) {
+                        void fetchGitHubInstallRepos(authToken, inst.installationId)
+                          .then(setInstallRepos)
+                          .catch((err) => setError(err instanceof Error ? err.message : 'Failed loading account repositories.'));
+                      }
                     }}
                     className={cn(
                       'min-w-0 flex-1 rounded-lg border px-3 py-2 text-left text-xs transition-colors',
