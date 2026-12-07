@@ -1659,7 +1659,7 @@ export async function handleApiRequest(request: Request): Promise<Response> {
                 kind:
                   fc.name === 'search_knowledge_base'
                     ? 'vector-rag'
-                    : fc.name === 'inspect_github_file'
+                    : fc.name === 'inspect_github_file' || fc.name === 'find_github_paths'
                       ? 'github-repo'
                       : 'agent-tool',
                 summary,
