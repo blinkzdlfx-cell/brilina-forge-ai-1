@@ -144,6 +144,21 @@ const AGENT_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
     },
   },
   {
+    name: 'find_github_paths',
+    description:
+      'Find file and directory paths in the connected GitHub repository using a filename or path fragment. Use this before inspecting a file when the exact path is unknown.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        repo: { type: Type.STRING, description: 'GitHub repository in owner/repo format.' },
+        branch: { type: Type.STRING, description: 'Branch to inspect; defaults to the connected branch.' },
+        query: { type: Type.STRING, description: 'Filename or path fragment to find.' },
+        limit: { type: Type.NUMBER, description: 'Maximum number of paths to return, up to 20.' },
+      },
+      required: ['query'],
+    },
+  },
+  {
     name: 'inspect_github_file',
     description:
       'Read a source file from the connected GitHub repository (or a specified public owner/repo) to ground coding answers.',
@@ -1582,6 +1597,30 @@ export async function handleApiRequest(request: Request): Promise<Response> {
                       ragErr instanceof Error ? ragErr.message : 'Search failed',
                   };
                   summary = `Knowledge search failed`;
+                }
+              } else if (fc.name === 'find_github_paths') {
+                const targetRepo = String(fc.args?.repo || body?.githubConfig?.repo || '');
+                const targetBranch = String(fc.args?.branch || body?.githubConfig?.branch || 'main');
+                const query = String(fc.args?.query || '').trim().toLowerCase();
+                const limit = Math.min(20, Math.max(1, Number(fc.args?.limit) || 12));
+                try {
+                  if (!targetRepo || !query) throw new Error('Connected repository and path query are required.');
+                  const installationId = await resolveUserInstallationId(user?.userId);
+                  const tree = await getRepositoryTree({
+                    repo: targetRepo,
+                    branch: targetBranch,
+                    installationId,
+                  });
+                  const matches = tree.files
+                    .filter((item) => item.type === 'blob' && item.path.toLowerCase().includes(query))
+                    .slice(0, limit)
+                    .map((item) => ({ path: item.path, size: item.size }));
+                  resultPayload = { repo: targetRepo, branch: tree.branch, matches };
+                  summary = `Found ${matches.length} matching file path(s) for "${query}" in ${targetRepo}`;
+                } catch (searchErr) {
+                  const msg = searchErr instanceof Error ? searchErr.message : 'GitHub path search failed';
+                  resultPayload = { error: msg };
+                  summary = `GitHub path search failed: ${msg}`;
                 }
               } else if (fc.name === 'inspect_github_file') {
                 const targetRepo = String(
