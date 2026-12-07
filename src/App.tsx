@@ -510,25 +510,6 @@ export default function App() {
     );
   };
 
-  const handleToggleTool = (key: keyof ComposerToolOptions) => {
-    setToolOptions((prev) => {
-      const next = { ...prev, [key]: !prev[key] };
-      if (key === 'jsonMode' && next.jsonMode) {
-        next.useGoogleSearch = false;
-        next.useUrlContext = false;
-        next.useTools = false;
-      } else if (
-        (key === 'useGoogleSearch' ||
-          key === 'useUrlContext' ||
-          key === 'useTools') &&
-        next[key]
-      ) {
-        next.jsonMode = false;
-      }
-      return next;
-    });
-  };
-
   const runAssistantStream = async (
     targetConvId: string,
     historyForRequest: Message[],
