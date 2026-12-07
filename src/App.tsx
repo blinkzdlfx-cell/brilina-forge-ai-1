@@ -89,7 +89,7 @@ import type {
   ToolPart,
 } from './lib/types';
 import { cn } from './lib/utils';
-import { GITHUB_WORKSPACE_SKILL } from './lib/skills/github';
+import GITHUB_WORKSPACE_SKILL from '../.agents/skills/github-workspace/SKILL.md?raw';
 import {
   formatRagContextBlock,
   searchKnowledgeChunks,
