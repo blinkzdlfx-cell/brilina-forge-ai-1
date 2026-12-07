@@ -1,31 +1,16 @@
 import React, { useRef, useState } from 'react';
 import {
   ArrowUp,
-  Braces,
-  Check,
-  Database,
   FileText,
-  FolderGit2,
-  Globe,
-  HardDrive,
   Image as ImageIcon,
-  Link2,
   Mic,
   Plus,
   Square,
-  Wrench,
   X,
 } from 'lucide-react';
 import type { AIProviderId, Attachment } from '../lib/types';
 import { cn } from '../lib/utils';
 import { Button } from './ui/button';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from './ui/dialog';
 
 interface SpeechRecognitionEventLike {
   resultIndex: number;
@@ -62,58 +47,27 @@ export interface ComposerToolOptions {
 interface ComposerProps {
   isStreaming: boolean;
   activeProvider: AIProviderId;
-  githubRepo: string;
   authToken?: string | null;
   conversationId?: string;
   attachments: Attachment[];
   onAttachmentsChange: React.Dispatch<React.SetStateAction<Attachment[]>>;
-  toolOptions: ComposerToolOptions;
-  knowledgeCount: number;
-  onToggleTool: (key: keyof ComposerToolOptions) => void;
-  onOpenKnowledge: () => void;
-  onOpenGitHubSettings: () => void;
   onSend: (text: string, attachments: Attachment[]) => void;
   onStop: () => void;
 }
 
-const DRIVE_TEMPLATES = [
-  {
-    id: 'drive-q4-roadmap',
-    name: 'Brilina Forge Architecture.md',
-    content:
-      '# Brilina Forge AI Architecture\n- Edge Gateway: Cloudflare Workers Free (10ms CPU limit, TransformStream SSE)\n- Primary DB: Neon Free Postgres + pgvector (HTTP serverless endpoint)\n- Fallback DB: Supabase Free Edge Functions + PostgREST RPC',
-  },
-  {
-    id: 'drive-api-contract',
-    name: 'Vector_RAG_Contract.json',
-    content:
-      '{\n  "embeddingModel": "gemini-embedding-2",\n  "dimensions": 768,\n  "index": "hnsw_vector_cosine_ops",\n  "endpoints": ["/api/chat/stream", "/api/embeddings", "/api/knowledge/search"]\n}',
-  },
-];
-
 export function Composer({
   isStreaming,
   activeProvider,
-  githubRepo,
   authToken,
   conversationId,
   attachments,
   onAttachmentsChange,
-  toolOptions,
-  knowledgeCount,
-  onToggleTool,
-  onOpenKnowledge,
-  onOpenGitHubSettings,
   onSend,
   onStop,
 }: ComposerProps) {
   const [text, setText] = useState('');
   const [isRecording, setIsRecording] = useState(false);
   const [speechNotice, setSpeechNotice] = useState<string | null>(null);
-  const [driveModalOpen, setDriveModalOpen] = useState(false);
-  const [driveTitle, setDriveTitle] = useState('');
-  const [driveContent, setDriveContent] = useState('');
-  const [toolsOpen, setToolsOpen] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
@@ -270,28 +224,6 @@ export function Composer({
     e.target.value = '';
   };
 
-  const handleAttachDriveItem = (name: string, content: string) => {
-    const cleanName = name.trim() || 'Drive Document.txt';
-    const id =
-      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-        ? crypto.randomUUID()
-        : `drive-${Date.now()}`;
-    onAttachmentsChange((prev) => [
-      ...prev,
-      {
-        id,
-        name: cleanName,
-        mimeType: 'text/plain',
-        size: new Blob([content]).size,
-        kind: 'drive',
-        textContent: content,
-      },
-    ]);
-    setDriveTitle('');
-    setDriveContent('');
-    setDriveModalOpen(false);
-  };
-
   const handleToggleMic = () => {
     setSpeechNotice(null);
 
@@ -379,10 +311,7 @@ export function Composer({
               >
                 {att.kind === 'image' ? (
                   <ImageIcon className="h-3.5 w-3.5 text-[#2f7bff]" />
-                ) : att.kind === 'drive' ? (
-                  <HardDrive className="h-3.5 w-3.5 text-[#2f7bff]" />
-                ) : att.kind === 'github' ? (
-                  <FolderGit2 className="h-3.5 w-3.5 text-[#2f7bff]" />
+                ) : (
                 ) : (
                   <FileText className="h-3.5 w-3.5 text-zinc-400" />
                 )}
@@ -410,39 +339,17 @@ export function Composer({
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder={
-            githubRepo
-              ? `Ask about ${githubRepo} or anything else...`
-              : 'Ask something'
-          }
+          placeholder="Message Brilina Forge AI"
           aria-label="Message prompt"
           className="w-full resize-none bg-transparent px-2 py-2 text-[16px] leading-6 text-white placeholder:text-zinc-500 focus:outline-none min-h-11 max-h-36 overflow-y-auto [field-sizing:content]"
         />
 
-        {toolsOpen && (
-          <div id="composer-tools-panel" className="mb-2 rounded-2xl border border-zinc-800 bg-[#111111] p-2.5">
-            <p className="px-1 pb-2 text-[11px] font-medium uppercase tracking-wide text-zinc-500">Attachments &amp; tools</p>
-            <div className="grid grid-cols-2 gap-1 sm:grid-cols-3">
-              <button type="button" onClick={() => { setToolsOpen(false); fileInputRef.current?.click(); }} className="flex min-w-0 items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs text-zinc-300 hover:bg-zinc-800 hover:text-white"><FileText className="h-4 w-4 shrink-0 text-zinc-400" /><span>Upload file</span></button>
-              <button type="button" onClick={() => { setToolsOpen(false); imageInputRef.current?.click(); }} className="flex min-w-0 items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs text-zinc-300 hover:bg-zinc-800 hover:text-white"><ImageIcon className="h-4 w-4 shrink-0 text-zinc-400" /><span>Upload image</span></button>
-              <button type="button" onClick={() => { setToolsOpen(false); setDriveModalOpen(true); }} className="flex min-w-0 items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs text-zinc-300 hover:bg-zinc-800 hover:text-white"><HardDrive className="h-4 w-4 shrink-0 text-zinc-400" /><span>Add from Drive</span></button>
-              <button type="button" onClick={() => { setToolsOpen(false); onOpenGitHubSettings(); }} className="flex min-w-0 items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs text-zinc-300 hover:bg-zinc-800 hover:text-white"><FolderGit2 className="h-4 w-4 shrink-0 text-zinc-400" /><span className="truncate">{githubRepo ? `GitHub · ${githubRepo}` : 'Connect GitHub'}</span></button>
-              <button type="button" disabled={!isGemini} aria-pressed={isGemini && toolOptions.useGoogleSearch} onClick={() => onToggleTool('useGoogleSearch')} title="Google Search grounding requires Gemini" className={cn("flex min-w-0 items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs disabled:cursor-not-allowed disabled:opacity-40", isGemini && toolOptions.useGoogleSearch ? "bg-[#2f7bff]/15 text-[#75a8ff]" : "text-zinc-300 hover:bg-zinc-800 hover:text-white")}><Globe className="h-4 w-4 shrink-0" /><span className="flex-1">Search</span>{isGemini && toolOptions.useGoogleSearch && <Check className="h-3.5 w-3.5" />}</button>
-              <button type="button" disabled={!isGemini} aria-pressed={isGemini && toolOptions.useUrlContext} onClick={() => onToggleTool('useUrlContext')} title="URL Context requires Gemini" className={cn("flex min-w-0 items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs disabled:cursor-not-allowed disabled:opacity-40", isGemini && toolOptions.useUrlContext ? "bg-[#2f7bff]/15 text-[#75a8ff]" : "text-zinc-300 hover:bg-zinc-800 hover:text-white")}><Link2 className="h-4 w-4 shrink-0" /><span className="flex-1">URL context</span>{isGemini && toolOptions.useUrlContext && <Check className="h-3.5 w-3.5" />}</button>
-              <button type="button" disabled={!isGemini} aria-pressed={isGemini && toolOptions.useTools} onClick={() => onToggleTool('useTools')} title="Agent tools require Gemini" className={cn("flex min-w-0 items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs disabled:cursor-not-allowed disabled:opacity-40", isGemini && toolOptions.useTools ? "bg-[#2f7bff]/15 text-[#75a8ff]" : "text-zinc-300 hover:bg-zinc-800 hover:text-white")}><Wrench className="h-4 w-4 shrink-0" /><span className="flex-1">Agent tools</span>{isGemini && toolOptions.useTools && <Check className="h-3.5 w-3.5" />}</button>
-              <button type="button" aria-pressed={toolOptions.useVectorRag} onClick={() => { if (knowledgeCount === 0) { setToolsOpen(false); onOpenKnowledge(); } else { onToggleTool('useVectorRag'); } }} className={cn("flex min-w-0 items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs", toolOptions.useVectorRag && knowledgeCount > 0 ? "bg-[#2f7bff]/15 text-[#75a8ff]" : "text-zinc-300 hover:bg-zinc-800 hover:text-white")}><Database className="h-4 w-4 shrink-0" /><span className="flex-1 truncate">Knowledge{knowledgeCount > 0 ? ` · ${knowledgeCount}` : ''}</span>{toolOptions.useVectorRag && knowledgeCount > 0 && <Check className="h-3.5 w-3.5" />}</button>
-              <button type="button" aria-pressed={toolOptions.jsonMode} onClick={() => onToggleTool('jsonMode')} className={cn("flex min-w-0 items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs", toolOptions.jsonMode ? "bg-[#2f7bff]/15 text-[#75a8ff]" : "text-zinc-300 hover:bg-zinc-800 hover:text-white")}><Braces className="h-4 w-4 shrink-0" /><span className="flex-1">JSON output</span>{toolOptions.jsonMode && <Check className="h-3.5 w-3.5" />}</button>
-            </div>
-            {!isGemini && <p className="px-1 pt-2 text-[11px] text-zinc-500">Search grounding, URL context and agent tools are available when a Gemini model is selected.</p>}
-          </div>
-        )}
-
         <div className="mt-1 flex items-center justify-between gap-2 px-1">
           <div className="flex min-w-0 items-center gap-2">
-            <button type="button" aria-label={toolsOpen ? "Close attachments and tools" : "Open attachments and tools"} aria-expanded={toolsOpen} aria-controls="composer-tools-panel" onClick={() => setToolsOpen((open) => !open)} className={cn("flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500", toolsOpen ? "bg-zinc-800 text-white" : "text-zinc-300 hover:bg-zinc-800 hover:text-white")}>
-              <Plus className={cn("h-5 w-5 transition-transform", toolsOpen && "rotate-45")} />
+            <button type="button" aria-label="Attach files" onClick={() => fileInputRef.current?.click()} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-zinc-300 transition-colors hover:bg-zinc-800 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500">
+              <Plus className="h-5 w-5" />
             </button>
-            {speechNotice && <span className="max-w-[180px] truncate text-xs text-zinc-400">{speechNotice}</span>}
+            <span className="sr-only" aria-live="polite">{speechNotice || ''}</span>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             <button type="button" onClick={handleToggleMic} aria-label={isRecording ? 'Stop recording' : 'Start voice input'} aria-pressed={isRecording} className={cn('flex h-9 w-9 items-center justify-center rounded-full transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500', isRecording ? 'bg-red-500/15 text-red-500 animate-pulse' : 'text-zinc-300 hover:bg-zinc-800 hover:text-white')}><Mic className="h-4 w-4" /></button>
@@ -459,81 +366,6 @@ export function Composer({
         Brilina Forge AI can make mistakes. Verify important information.
       </p>
 
-      {/* Drive Picker Modal */}
-      <Dialog open={driveModalOpen} onOpenChange={setDriveModalOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Add from Drive</DialogTitle>
-            <DialogDescription>
-              Select a workspace document or paste content to attach as context.
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="mt-4 space-y-4">
-            <div className="space-y-2">
-              <p className="text-xs font-medium text-zinc-400">
-                Recent Drive files
-              </p>
-              <div className="grid grid-cols-1 gap-2">
-                {DRIVE_TEMPLATES.map((doc) => (
-                  <button
-                    key={doc.id}
-                    type="button"
-                    onClick={() => handleAttachDriveItem(doc.name, doc.content)}
-                    className="flex items-center justify-between rounded-xl border border-zinc-800 bg-[#181818] px-3.5 py-2.5 text-left text-sm text-zinc-200 transition-colors hover:border-zinc-700 hover:bg-zinc-800/70 cursor-pointer"
-                  >
-                    <span className="flex items-center gap-2.5 truncate">
-                      <HardDrive className="h-4 w-4 shrink-0 text-[#2f7bff]" />
-                      <span className="truncate">{doc.name}</span>
-                    </span>
-                    <span className="text-xs text-zinc-500">Attach</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="border-t border-zinc-800 pt-4 space-y-2.5">
-              <p className="text-xs font-medium text-zinc-400">
-                Or paste a Drive doc excerpt
-              </p>
-              <input
-                type="text"
-                value={driveTitle}
-                onChange={(e) => setDriveTitle(e.target.value)}
-                placeholder="Document title (e.g. Product Spec.md)"
-                aria-label="Drive document title"
-                className="h-9 w-full rounded-xl border border-zinc-800 bg-[#0d0d0d] px-3 text-sm text-white placeholder:text-zinc-500 focus:border-zinc-700 focus:outline-none"
-              />
-              <textarea
-                rows={4}
-                value={driveContent}
-                onChange={(e) => setDriveContent(e.target.value)}
-                placeholder="Paste document text..."
-                aria-label="Drive document content"
-                className="w-full rounded-xl border border-zinc-800 bg-[#0d0d0d] p-3 text-sm text-white placeholder:text-zinc-500 focus:border-zinc-700 focus:outline-none"
-              />
-              <div className="flex justify-end gap-2">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  onClick={() => setDriveModalOpen(false)}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  type="button"
-                  disabled={!driveContent.trim()}
-                  onClick={() =>
-                    handleAttachDriveItem(driveTitle, driveContent)
-                  }
-                >
-                  Attach document
-                </Button>
-              </div>
-            </div>
-          </div>
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }
