@@ -334,7 +334,9 @@ export function GitHubSettingsSection({
         </form>
 
         {installations.length > 0 && (
-          <div className="flex flex-wrap gap-1.5 text-[11px] text-zinc-400">
+          <div className="space-y-2">
+            <p className="text-xs font-medium text-zinc-300">Connected GitHub accounts</p>
+            <div className="flex flex-wrap gap-1.5 text-[11px] text-zinc-400">
             {installations.map((inst) => (
               <button
                 key={inst.id}
@@ -359,6 +361,7 @@ export function GitHubSettingsSection({
                 #{inst.installationId} · @{inst.accountLogin}
               </button>
             ))}
+            </div>
           </div>
         )}
       </div>
@@ -448,11 +451,11 @@ export function GitHubSettingsSection({
         <div className="space-y-2 pt-1">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-zinc-300">
-              Agent Repository Permission Policy
+              GitHub access level
             </span>
             <span className="text-[11px] text-amber-400 flex items-center gap-1">
               <ShieldAlert className="h-3 w-3" />
-              <span>Default branch commits blocked</span>
+              <span>Default branch protected</span>
             </span>
           </div>
           <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
@@ -535,7 +538,7 @@ export function GitHubSettingsSection({
                     ) : (
                       <Database className="h-3 w-3" />
                     )}
-                    <span>Index RAG</span>
+                    <span>Add to knowledge</span>
                   </button>
                 </div>
               </li>
