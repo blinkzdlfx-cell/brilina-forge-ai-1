@@ -809,6 +809,21 @@ export async function listUserGitHubInstallations(
   }));
 }
 
+export async function deleteUserGitHubInstallation(
+  userId: string,
+  installationId: number,
+  env: SupabaseServerEnv = process.env,
+): Promise<void> {
+  const admin = getSupabaseAdminClient(env);
+  if (!admin) throw new Error('Supabase server is not configured.');
+  const { error } = await admin
+    .from('github_installations')
+    .delete()
+    .eq('user_id', userId)
+    .eq('installation_id', installationId);
+  if (error) throw new Error(error.message);
+}
+
 export async function uploadUserAttachmentToStorage(
   userId: string,
   params: {
