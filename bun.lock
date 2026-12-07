@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "react-example",
+      "name": "brilina-forge-ai",
       "dependencies": {
         "@google/genai": "^3.7.0",
         "@langchain/core": "^1.5.2",
