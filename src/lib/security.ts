@@ -1,96 +1,10 @@
 /**
  * ============================================================================
- * Brilina Forge AI — Server-Side Auth, Password Hashing & Sliding Rate Limiter
+ * Brilina Forge AI — Input Validation, Safe Math & Rate Limiting Utilities
  * ============================================================================
- * Security design:
- * - Password hashing uses Node `crypto.scryptSync` with 16-byte random salt
- *   and `crypto.timingSafeEqual` verification.
- * - Session tokens are HMAC-SHA256 signed payloads using `process.env.SESSION_SECRET`
- *   with a runtime-generated `crypto.randomBytes(32)` fallback (kept in memory).
- * - Browser clients store the returned Bearer token strictly in React state
- *   memory (never in `localStorage` or `sessionStorage`).
- * - Can be swapped with Supabase Auth JWT verification (`SUPABASE_JWT_SECRET`)
- *   or Neon Auth without changing UI components.
+ * Authentication & session identity are delegated exclusively to Supabase Auth
+ * (`src/lib/supabase/client.ts` + `src/lib/supabase/server.ts`).
  */
-
-import crypto from 'crypto';
-
-const RUNTIME_FALLBACK_SECRET = crypto.randomBytes(32).toString('hex');
-
-function getSigningSecret(): string {
-  return process.env.SESSION_SECRET?.trim() || RUNTIME_FALLBACK_SECRET;
-}
-
-export interface SessionPayload {
-  userId: string;
-  email: string;
-  displayName: string;
-  exp: number;
-}
-
-export function hashPassword(password: string): string {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
-  return `${salt}:${derived}`;
-}
-
-export function verifyPassword(password: string, storedHash: string): boolean {
-  const parts = storedHash.split(':');
-  if (parts.length !== 2) return false;
-  const [salt, expectedHex] = parts;
-  if (!salt || !expectedHex) return false;
-
-  const actualBuf = crypto.scryptSync(password, salt, 64);
-  const expectedBuf = Buffer.from(expectedHex, 'hex');
-  if (actualBuf.length !== expectedBuf.length) return false;
-  return crypto.timingSafeEqual(actualBuf, expectedBuf);
-}
-
-export function createSessionToken(
-  user: { userId: string; email: string; displayName: string },
-  ttlSeconds: number = 60 * 60 * 24 * 7,
-): string {
-  const payload: SessionPayload = {
-    userId: user.userId,
-    email: user.email,
-    displayName: user.displayName,
-    exp: Math.floor(Date.now() / 1000) + ttlSeconds,
-  };
-  const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
-  const signature = crypto
-    .createHmac('sha256', getSigningSecret())
-    .update(encoded)
-    .digest('base64url');
-  return `${encoded}.${signature}`;
-}
-
-export function verifySessionToken(token: string): SessionPayload | null {
-  const parts = token.split('.');
-  if (parts.length !== 2) return null;
-  const [encoded, signature] = parts;
-  if (!encoded || !signature) return null;
-
-  const expectedSig = crypto
-    .createHmac('sha256', getSigningSecret())
-    .update(encoded)
-    .digest('base64url');
-
-  const sigBuf = Buffer.from(signature);
-  const expectedBuf = Buffer.from(expectedSig);
-  if (sigBuf.length !== expectedBuf.length) return null;
-  if (!crypto.timingSafeEqual(sigBuf, expectedBuf)) return null;
-
-  try {
-    const payload = JSON.parse(
-      Buffer.from(encoded, 'base64url').toString('utf8'),
-    ) as SessionPayload;
-    if (!payload.userId || !payload.exp) return null;
-    if (payload.exp < Math.floor(Date.now() / 1000)) return null;
-    return payload;
-  } catch {
-    return null;
-  }
-}
 
 /**
  * Safe deterministic math evaluator for Agent Tool Calling (no `eval()` or
@@ -231,4 +145,31 @@ export function parseSafeGitHubRepo(input: string): {
     return null;
   }
   return { owner, repo };
+}
+
+export function validateSafeGitHubFilePath(filePath: string): string | null {
+  const trimmed = filePath.trim().replace(/^\/+/, '');
+  if (!trimmed || trimmed.length > 300) return null;
+  if (
+    trimmed.includes('..') ||
+    trimmed.includes('\0') ||
+    trimmed.includes('\\')
+  ) {
+    return null;
+  }
+  if (!/^[A-Za-z0-9_.\-/+@]+$/.test(trimmed)) return null;
+  return trimmed;
+}
+
+export function validateSafeBranch(branch?: string): string {
+  const b = (branch || 'main').trim();
+  if (
+    !b ||
+    b.length > 100 ||
+    !/^[A-Za-z0-9_.\-/]+$/.test(b) ||
+    b.includes('..')
+  ) {
+    return 'main';
+  }
+  return b;
 }

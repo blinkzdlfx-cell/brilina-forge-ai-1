@@ -2,15 +2,19 @@ import { parseSseChunkBuffer } from './chatUtils';
 import type {
   AIModelId,
   AIProviderId,
-  AuthUser,
+  ChatSettings,
   Conversation,
   GitHubConfig,
+  GitHubInstallationRecord,
+  GitHubPermissionLevel,
   GroundingSource,
   Message,
   ModelOption,
+  ProviderConfigSummary,
   ThinkingDepth,
   TokenUsage,
   ToolPart,
+  UserTaskRecord,
 } from './types';
 import type { KnowledgeChunk } from './vectorUtils';
 
@@ -23,6 +27,8 @@ export const MODEL_OPTIONS: ModelOption[] = [
     description: 'Fast flagship model for reasoning, Agent Tools & Search grounding',
     supportsThinking: true,
     supportsGrounding: true,
+    freeTierSupported: true,
+    requiresByokOrSecret: true,
   },
   {
     id: 'gemini-3.1-flash-lite',
@@ -32,6 +38,8 @@ export const MODEL_OPTIONS: ModelOption[] = [
     description: 'Lightweight ultra-low-latency edge responses & tool calls',
     supportsThinking: false,
     supportsGrounding: true,
+    freeTierSupported: true,
+    requiresByokOrSecret: true,
   },
   {
     id: 'llama-3.3-70b-versatile',
@@ -41,6 +49,8 @@ export const MODEL_OPTIONS: ModelOption[] = [
     description: 'High-speed 70B inference on Groq LPU free tier',
     supportsThinking: false,
     supportsGrounding: false,
+    freeTierSupported: true,
+    requiresByokOrSecret: true,
   },
   {
     id: 'deepseek-r1-distill-llama-70b',
@@ -50,6 +60,8 @@ export const MODEL_OPTIONS: ModelOption[] = [
     description: 'Deep step-by-step reasoning distilled onto Groq LPU',
     supportsThinking: true,
     supportsGrounding: false,
+    freeTierSupported: true,
+    requiresByokOrSecret: true,
   },
   {
     id: 'qwen-qwq-32b',
@@ -59,6 +71,8 @@ export const MODEL_OPTIONS: ModelOption[] = [
     description: 'Compact QwQ reasoning & coding model on Groq',
     supportsThinking: true,
     supportsGrounding: false,
+    freeTierSupported: true,
+    requiresByokOrSecret: true,
   },
   {
     id: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
@@ -68,6 +82,8 @@ export const MODEL_OPTIONS: ModelOption[] = [
     description: 'Edge-native Llama 3.3 (10,000 Neurons/day free)',
     supportsThinking: false,
     supportsGrounding: false,
+    freeTierSupported: true,
+    requiresByokOrSecret: true,
   },
   {
     id: '@cf/qwen/qwen2.5-coder-32b-instruct',
@@ -77,24 +93,30 @@ export const MODEL_OPTIONS: ModelOption[] = [
     description: 'Edge code generation & PR review on Cloudflare Workers AI',
     supportsThinking: false,
     supportsGrounding: false,
+    freeTierSupported: true,
+    requiresByokOrSecret: true,
   },
   {
     id: 'meta-llama/Llama-3.3-70B-Instruct',
     provider: 'huggingface',
     providerLabel: 'Hugging Face',
     label: 'Llama-3.3-70B-Instruct',
-    description: 'Serverless OpenAI-compatible router on Hugging Face',
+    description: 'Optional serverless OpenAI-compatible router on Hugging Face',
     supportsThinking: false,
     supportsGrounding: false,
+    freeTierSupported: true,
+    requiresByokOrSecret: true,
   },
   {
     id: 'Qwen/Qwen2.5-Coder-32B-Instruct',
     provider: 'huggingface',
     providerLabel: 'Hugging Face',
     label: 'Qwen2.5-Coder-32B-Instruct',
-    description: 'Open-weights code & TypeScript specialist via Hugging Face',
+    description: 'Optional open-weights code & TypeScript specialist via Hugging Face',
     supportsThinking: false,
     supportsGrounding: false,
+    freeTierSupported: true,
+    requiresByokOrSecret: true,
   },
 ];
 
@@ -108,7 +130,17 @@ export interface HealthStatus {
   ok: boolean;
   app: string;
   dbProvider: string;
+  supabaseConfigured?: boolean;
+  neonConfigured?: boolean;
+  inngestConfigured?: boolean;
+  encryptionConfigured?: boolean;
   githubOauthConfigured: boolean;
+  githubApp?: {
+    configured: boolean;
+    appSlug?: string;
+    webhookConfigured: boolean;
+    installUrl?: string;
+  };
   providers: Record<AIProviderId, boolean>;
 }
 
@@ -385,10 +417,15 @@ export async function embedSearchQuery(
 export async function synthesizeGeminiSpeech(
   text: string,
   voiceName: string = 'Kore',
+  authToken?: string | null,
 ): Promise<{ audioBase64: string; mimeType: string }> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (authToken) headers.Authorization = `Bearer ${authToken}`;
   const res = await fetch('/api/tts', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify({ text, voiceName }),
   });
   const data = (await res.json()) as {
@@ -405,47 +442,9 @@ export async function synthesizeGeminiSpeech(
   };
 }
 
-export async function registerAccount(params: {
-  email: string;
-  password: string;
-  displayName: string;
-}): Promise<{ token: string; user: AuthUser }> {
-  const res = await fetch('/api/auth/register', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(params),
-  });
-  const data = (await res.json()) as {
-    token?: string;
-    user?: AuthUser;
-    error?: string;
-  };
-  if (!res.ok || !data.token || !data.user) {
-    throw new Error(data.error || 'Registration failed.');
-  }
-  return { token: data.token, user: data.user };
-}
-
-export async function loginAccount(params: {
-  email: string;
-  password: string;
-}): Promise<{ token: string; user: AuthUser }> {
-  const res = await fetch('/api/auth/login', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(params),
-  });
-  const data = (await res.json()) as {
-    token?: string;
-    user?: AuthUser;
-    error?: string;
-  };
-  if (!res.ok || !data.token || !data.user) {
-    throw new Error(data.error || 'Sign in failed.');
-  }
-  return { token: data.token, user: data.user };
-}
-
+// ----------------------------------------------------------------------------
+// Supabase Cloud Sync, Settings, Usage & Feedback
+// ----------------------------------------------------------------------------
 export async function fetchSyncedConversations(
   authToken: string,
 ): Promise<Conversation[]> {
@@ -476,30 +475,357 @@ export async function syncConversationToCloud(
   });
 }
 
+export async function fetchSyncedSettings(
+  authToken: string,
+): Promise<Partial<ChatSettings> | null> {
+  const res = await fetch('/api/settings', {
+    headers: { Authorization: `Bearer ${authToken}` },
+  });
+  if (!res.ok) return null;
+  const data = (await res.json()) as { settings?: Partial<ChatSettings> | null };
+  return data.settings ?? null;
+}
+
+export async function saveSyncedSettings(
+  authToken: string,
+  settings: ChatSettings,
+): Promise<void> {
+  await fetch('/api/settings', {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${authToken}`,
+    },
+    body: JSON.stringify({ settings }),
+  });
+}
+
+export async function fetchUsageSummary(authToken: string): Promise<{
+  totalRequests: number;
+  totalPromptTokens: number;
+  totalOutputTokens: number;
+  byProvider: Record<string, { requests: number; tokens: number }>;
+}> {
+  const res = await fetch('/api/usage', {
+    headers: { Authorization: `Bearer ${authToken}` },
+  });
+  if (!res.ok) {
+    throw new Error('Failed to load usage logs.');
+  }
+  return (await res.json()) as {
+    totalRequests: number;
+    totalPromptTokens: number;
+    totalOutputTokens: number;
+    byProvider: Record<string, { requests: number; tokens: number }>;
+  };
+}
+
+export async function submitMessageFeedback(
+  authToken: string,
+  params: {
+    conversationId?: string;
+    messageId: string;
+    rating: 'like' | 'dislike';
+  },
+): Promise<void> {
+  await fetch('/api/feedback', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${authToken}`,
+    },
+    body: JSON.stringify(params),
+  });
+}
+
+// ----------------------------------------------------------------------------
+// Encrypted BYOK AI Provider Vault API
+// ----------------------------------------------------------------------------
+export async function fetchProviderSummaries(
+  authToken?: string | null,
+): Promise<{
+  authenticated: boolean;
+  providers: ProviderConfigSummary[];
+}> {
+  const headers: Record<string, string> = {};
+  if (authToken) headers.Authorization = `Bearer ${authToken}`;
+  const res = await fetch('/api/providers', { headers });
+  const data = (await res.json()) as {
+    authenticated?: boolean;
+    providers?: ProviderConfigSummary[];
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to load AI provider statuses.');
+  }
+  return {
+    authenticated: Boolean(data.authenticated),
+    providers: data.providers ?? [],
+  };
+}
+
+export async function saveByokProviderKey(
+  authToken: string,
+  params: {
+    provider: AIProviderId;
+    apiKey: string;
+    accountId?: string;
+  },
+): Promise<ProviderConfigSummary> {
+  const res = await fetch('/api/providers', {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${authToken}`,
+    },
+    body: JSON.stringify(params),
+  });
+  const data = (await res.json()) as {
+    provider?: ProviderConfigSummary;
+    error?: string;
+  };
+  if (!res.ok || !data.provider) {
+    throw new Error(data.error || 'Failed to save encrypted BYOK key.');
+  }
+  return data.provider;
+}
+
+export async function deleteByokProviderKey(
+  authToken: string,
+  provider: AIProviderId,
+): Promise<void> {
+  const res = await fetch(`/api/providers/${encodeURIComponent(provider)}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${authToken}` },
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data.error || 'Failed removing BYOK key.');
+  }
+}
+
+export async function verifyProviderKeyRequest(
+  params: { provider: AIProviderId; apiKey?: string; accountId?: string },
+  authToken?: string | null,
+): Promise<{
+  valid: boolean;
+  status: 'connected' | 'invalid' | 'unavailable' | 'not_configured';
+  message: string;
+}> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (authToken) headers.Authorization = `Bearer ${authToken}`;
+  const res = await fetch('/api/providers/verify', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(params),
+  });
+  const data = (await res.json()) as {
+    valid?: boolean;
+    status?: 'connected' | 'invalid' | 'unavailable' | 'not_configured';
+    message?: string;
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data.error || 'Verification failed.');
+  }
+  return {
+    valid: Boolean(data.valid),
+    status: data.status || 'unavailable',
+    message: data.message || 'Verification complete.',
+  };
+}
+
+// ----------------------------------------------------------------------------
+// Durable Agent Tasks (LangGraph + Neon + Inngest)
+// ----------------------------------------------------------------------------
+export async function fetchAgentTasks(
+  authToken: string,
+): Promise<UserTaskRecord[]> {
+  const res = await fetch('/api/tasks', {
+    headers: { Authorization: `Bearer ${authToken}` },
+  });
+  const data = (await res.json()) as {
+    tasks?: UserTaskRecord[];
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed loading agent tasks.');
+  }
+  return data.tasks ?? [];
+}
+
+export async function createAgentTask(
+  authToken: string,
+  params: {
+    prompt: string;
+    title?: string;
+    model: AIModelId;
+    conversationId?: string;
+    idempotencyKey?: string;
+    githubRepo?: string;
+    githubBranch?: string;
+    installationId?: number;
+    permissionLevel?: GitHubPermissionLevel;
+  },
+): Promise<{ task: UserTaskRecord; deduplicated?: boolean }> {
+  const res = await fetch('/api/tasks', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${authToken}`,
+    },
+    body: JSON.stringify(params),
+  });
+  const data = (await res.json()) as {
+    task?: UserTaskRecord;
+    deduplicated?: boolean;
+    error?: string;
+  };
+  if (!res.ok || !data.task) {
+    throw new Error(data.error || 'Failed launching agent task.');
+  }
+  return { task: data.task, deduplicated: data.deduplicated };
+}
+
+export async function decideAgentTaskApproval(
+  authToken: string,
+  taskId: string,
+  decision: 'approved' | 'rejected',
+): Promise<void> {
+  const res = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/approve`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${authToken}`,
+    },
+    body: JSON.stringify({ decision }),
+  });
+  const data = (await res.json().catch(() => ({}))) as { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed sending approval decision.');
+  }
+}
+
+export async function cancelAgentTask(
+  authToken: string,
+  taskId: string,
+): Promise<void> {
+  const res = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/cancel`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${authToken}` },
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data.error || 'Failed cancelling task.');
+  }
+}
+
+// ----------------------------------------------------------------------------
+// GitHub App Client Helpers
+// ----------------------------------------------------------------------------
 export interface GitHubTreeItem {
   path: string;
   type: 'blob' | 'tree';
   size?: number;
 }
 
-export async function fetchGitHubOAuthUrl(
+export async function fetchGitHubInstallations(
+  authToken: string,
+): Promise<GitHubInstallationRecord[]> {
+  const res = await fetch('/api/github/app/installations', {
+    headers: { Authorization: `Bearer ${authToken}` },
+  });
+  if (!res.ok) return [];
+  const data = (await res.json()) as {
+    installations?: GitHubInstallationRecord[];
+  };
+  return data.installations ?? [];
+}
+
+export async function linkGitHubInstallation(
+  authToken: string,
+  params: {
+    installationId: number;
+    selectedRepo?: string;
+    defaultBranch?: string;
+    permissionLevel: GitHubPermissionLevel;
+  },
+): Promise<GitHubInstallationRecord> {
+  const res = await fetch('/api/github/app/installations', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${authToken}`,
+    },
+    body: JSON.stringify(params),
+  });
+  const data = (await res.json()) as {
+    installation?: GitHubInstallationRecord;
+    error?: string;
+  };
+  if (!res.ok || !data.installation) {
+    throw new Error(data.error || 'Failed linking GitHub App installation.');
+  }
+  return data.installation;
+}
+
+export async function fetchGitHubInstallRepos(
+  authToken: string,
+  installationId?: number,
+): Promise<
+  Array<{
+    fullName: string;
+    defaultBranch: string;
+    private: boolean;
+    description: string;
+  }>
+> {
+  const qs = installationId
+    ? `?installationId=${encodeURIComponent(String(installationId))}`
+    : '';
+  const res = await fetch(`/api/github/repos${qs}`, {
+    headers: { Authorization: `Bearer ${authToken}` },
+  });
+  const data = (await res.json()) as {
+    repositories?: Array<{
+      fullName: string;
+      defaultBranch: string;
+      private: boolean;
+      description: string;
+    }>;
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed loading installation repos.');
+  }
+  return data.repositories ?? [];
+}
+
+export async function fetchGitHubBranches(
+  repo: string,
   authToken?: string | null,
-): Promise<{ url: string }> {
+  installationId?: number,
+): Promise<string[]> {
+  const qs = new URLSearchParams({
+    repo,
+    ...(installationId ? { installationId: String(installationId) } : {}),
+  });
   const headers: Record<string, string> = {};
-  if (authToken) {
-    headers.Authorization = `Bearer ${authToken}`;
+  if (authToken) headers.Authorization = `Bearer ${authToken}`;
+  const res = await fetch(`/api/github/branches?${qs.toString()}`, { headers });
+  const data = (await res.json()) as { branches?: string[]; error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed listing branches.');
   }
-  const res = await fetch('/api/auth/github/url', { headers });
-  const data = (await res.json()) as { url?: string; error?: string };
-  if (!res.ok || !data.url) {
-    throw new Error(data.error || 'GitHub OAuth is not configured.');
-  }
-  return { url: data.url };
+  return data.branches ?? [];
 }
 
 export async function fetchGitHubRepoTree(params: {
   repo: string;
   branch?: string;
+  installationId?: number;
   authToken?: string | null;
 }): Promise<{
   repo: string;
@@ -510,6 +836,9 @@ export async function fetchGitHubRepoTree(params: {
   const qs = new URLSearchParams({
     repo: params.repo,
     ...(params.branch ? { branch: params.branch } : {}),
+    ...(params.installationId
+      ? { installationId: String(params.installationId) }
+      : {}),
   });
   const headers: Record<string, string> = {};
   if (params.authToken) {
@@ -538,6 +867,7 @@ export async function fetchGitHubFileContent(params: {
   repo: string;
   path: string;
   branch?: string;
+  installationId?: number;
   authToken?: string | null;
 }): Promise<{ path: string; content: string; size: number }> {
   const headers: Record<string, string> = {
@@ -553,6 +883,7 @@ export async function fetchGitHubFileContent(params: {
       repo: params.repo,
       path: params.path,
       branch: params.branch,
+      installationId: params.installationId,
     }),
   });
   const data = (await res.json()) as {

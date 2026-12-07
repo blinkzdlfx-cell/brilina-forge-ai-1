@@ -68,6 +68,8 @@ interface ComposerProps {
   isStreaming: boolean;
   activeProvider: AIProviderId;
   githubRepo: string;
+  authToken?: string | null;
+  conversationId?: string;
   attachments: Attachment[];
   onAttachmentsChange: React.Dispatch<React.SetStateAction<Attachment[]>>;
   toolOptions: ComposerToolOptions;
@@ -98,6 +100,8 @@ export function Composer({
   isStreaming,
   activeProvider,
   githubRepo,
+  authToken,
+  conversationId,
   attachments,
   onAttachmentsChange,
   toolOptions,
@@ -149,6 +153,42 @@ export function Composer({
     const files = e.target.files;
     if (!files || files.length === 0) return;
 
+    const uploadToPrivateStorage = async (
+      attId: string,
+      payload: {
+        fileName: string;
+        mimeType: string;
+        contentBase64?: string;
+        textContent?: string;
+      },
+    ) => {
+      if (!authToken) return;
+      try {
+        const res = await fetch('/api/storage/upload', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({
+            ...payload,
+            conversationId,
+          }),
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as { storagePath?: string };
+        if (data.storagePath) {
+          onAttachmentsChange((prev) =>
+            prev.map((a) =>
+              a.id === attId ? { ...a, storagePath: data.storagePath } : a,
+            ),
+          );
+        }
+      } catch {
+        // Non-blocking: local context still attaches
+      }
+    };
+
     Array.from(files).forEach((file) => {
       const id =
         typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -158,6 +198,8 @@ export function Composer({
       if (kind === 'image' || file.type.startsWith('image/')) {
         const reader = new FileReader();
         reader.onload = () => {
+          const dataUrl =
+            typeof reader.result === 'string' ? reader.result : undefined;
           onAttachmentsChange((prev) => [
             ...prev,
             {
@@ -166,15 +208,23 @@ export function Composer({
               mimeType: file.type || 'image/png',
               size: file.size,
               kind: 'image',
-              dataUrl:
-                typeof reader.result === 'string' ? reader.result : undefined,
+              dataUrl,
             },
           ]);
+          if (dataUrl) {
+            void uploadToPrivateStorage(id, {
+              fileName: file.name,
+              mimeType: file.type || 'image/png',
+              contentBase64: dataUrl,
+            });
+          }
         };
         reader.readAsDataURL(file);
       } else if (file.type === 'application/pdf') {
         const reader = new FileReader();
         reader.onload = () => {
+          const dataUrl =
+            typeof reader.result === 'string' ? reader.result : undefined;
           onAttachmentsChange((prev) => [
             ...prev,
             {
@@ -183,15 +233,23 @@ export function Composer({
               mimeType: file.type,
               size: file.size,
               kind: 'file',
-              dataUrl:
-                typeof reader.result === 'string' ? reader.result : undefined,
+              dataUrl,
             },
           ]);
+          if (dataUrl) {
+            void uploadToPrivateStorage(id, {
+              fileName: file.name,
+              mimeType: file.type,
+              contentBase64: dataUrl,
+            });
+          }
         };
         reader.readAsDataURL(file);
       } else {
         const reader = new FileReader();
         reader.onload = () => {
+          const textContent =
+            typeof reader.result === 'string' ? reader.result : '';
           onAttachmentsChange((prev) => [
             ...prev,
             {
@@ -200,10 +258,14 @@ export function Composer({
               mimeType: file.type || 'text/plain',
               size: file.size,
               kind: 'file',
-              textContent:
-                typeof reader.result === 'string' ? reader.result : '',
+              textContent,
             },
           ]);
+          void uploadToPrivateStorage(id, {
+            fileName: file.name,
+            mimeType: file.type || 'text/plain',
+            textContent,
+          });
         };
         reader.readAsText(file);
       }

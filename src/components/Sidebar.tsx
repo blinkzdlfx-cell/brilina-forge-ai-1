@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   BarChart3,
+  Bot,
   Check,
   Database,
   FolderGit2,
@@ -26,15 +27,19 @@ interface SidebarProps {
   authUser: AuthUser | null;
   connectedRepo: string;
   knowledgeDocCount: number;
+  activeTaskCount?: number;
   onCloseMobile: () => void;
   onToggleCollapse: () => void;
   onNewChat: () => void;
   onSelectChat: (id: string) => void;
   onRenameChat: (id: string, newTitle: string) => void;
   onDeleteChat: (id: string) => void;
+  onOpenTasks: () => void;
   onOpenKnowledge: () => void;
   onOpenModelChart: () => void;
-  onOpenSettings: (tab?: 'general' | 'github' | 'stack') => void;
+  onOpenSettings: (
+    tab?: 'general' | 'providers' | 'github' | 'stack' | 'account',
+  ) => void;
   onOpenAuth: () => void;
 }
 
@@ -46,12 +51,14 @@ export function Sidebar({
   authUser,
   connectedRepo,
   knowledgeDocCount,
+  activeTaskCount = 0,
   onCloseMobile,
   onToggleCollapse,
   onNewChat,
   onSelectChat,
   onRenameChat,
   onDeleteChat,
+  onOpenTasks,
   onOpenKnowledge,
   onOpenModelChart,
   onOpenSettings,
@@ -284,8 +291,24 @@ export function Sidebar({
           )}
         </nav>
 
-        {/* Bottom footer: Knowledge Base, GitHub Repo, Model Chart, Settings + Account */}
+        {/* Bottom footer: Agent Tasks, Knowledge Base, GitHub Repo, Model Chart, Settings + Account */}
         <div className="border-t border-zinc-900 p-2.5 space-y-1">
+          <button
+            type="button"
+            onClick={onOpenTasks}
+            className="flex w-full items-center justify-between gap-2.5 rounded-xl px-2.5 py-2 text-sm text-zinc-300 transition-colors hover:bg-zinc-900 hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-600"
+          >
+            <span className="flex items-center gap-2.5">
+              <Bot className="h-4 w-4 text-[#2f7bff]" />
+              <span>Agent Tasks</span>
+            </span>
+            {activeTaskCount > 0 && (
+              <span className="text-xs font-mono tabular-nums text-[#5b9bff]">
+                {activeTaskCount}
+              </span>
+            )}
+          </button>
+
           <button
             type="button"
             onClick={onOpenKnowledge}

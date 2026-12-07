@@ -27,6 +27,7 @@ interface KnowledgeModalProps {
   onOpenChange: (open: boolean) => void;
   chunks: KnowledgeChunk[];
   dbProvider: string;
+  authToken?: string | null;
   onAddChunks: (newChunks: KnowledgeChunk[]) => void;
   onDeleteDoc: (docId: string) => void;
   onClearAll: () => void;
@@ -37,6 +38,7 @@ export function KnowledgeModal({
   onOpenChange,
   chunks,
   dbProvider,
+  authToken,
   onAddChunks,
   onDeleteDoc,
   onClearAll,
@@ -87,6 +89,7 @@ export function KnowledgeModal({
         title: docTitle.trim() || 'Knowledge Note',
         source,
         content: docContent,
+        authToken,
       });
       onAddChunks(result.chunks);
       setTitle('');
@@ -122,6 +125,7 @@ export function KnowledgeModal({
     try {
       const { queryEmbedding, remoteMatches } = await embedSearchQuery(
         searchQuery.trim(),
+        authToken,
       );
       if (remoteMatches.length > 0) {
         setSearchHits(

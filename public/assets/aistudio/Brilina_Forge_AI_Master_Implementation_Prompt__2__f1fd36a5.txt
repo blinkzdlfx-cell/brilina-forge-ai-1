@@ -1,0 +1,2034 @@
+BRILINA FORGE AI — COMPLETE APPLICATION ENGINEERING, BACKEND INTEGRATION
+& PRODUCTION READINESS MASTER PROMPT
+
+ROLE
+
+Act as a senior full-stack software architect, senior TypeScript
+engineer, AI infrastructure engineer, agentic systems engineer, database
+architect, security engineer and DevOps engineer.
+
+Your responsibility is to transform the existing Brilina Forge AI
+repository into a properly engineered, functional, extensible AI
+development assistant.
+
+This is an implementation assignment, not a proposal-writing exercise.
+
+Inspect the existing repository, understand its architecture, preserve
+useful existing functionality, identify incomplete or broken features,
+and implement the required improvements directly in the project.
+
+Do not merely describe what should be done. Make the actual code changes
+wherever the environment permits.
+
+The final objective is to have the application technically implemented
+and ready for external configuration. My remaining work should primarily
+be:
+
+Creating and configuring external service accounts.
+
+Supplying API keys, URLs, tokens and secrets.
+
+Configuring GitHub App credentials and permissions.
+
+Creating or selecting cloud projects and databases.
+
+Deploying the application and running the required external
+authorization steps.
+
+Do not leave ordinary application development unfinished and classify it
+as external configuration.
+
+------------------------------------------------------------------------
+
+1.  PROJECT IDENTITY
+
+Project name: Brilina Forge AI
+
+GitHub repository:
+
+https://github.com/blinkzdlfx-cell/brilina-forge-ai-1
+
+This is an existing React and TypeScript application that was initially
+generated using Google AI Studio.
+
+The repository may contain incomplete implementations, inconsistent
+backend approaches, placeholder integrations, outdated project metadata,
+or duplicated functionality.
+
+Your first responsibility is to understand the actual codebase before
+modifying it.
+
+Correct the project identity wherever stale names or unrelated project
+descriptions remain.
+
+Do not retain incorrect Pray Sphere project references, metadata or
+descriptions.
+
+The application should consistently identify itself as Brilina Forge AI.
+
+------------------------------------------------------------------------
+
+2.  CORE DEVELOPMENT RULES
+
+These rules are mandatory.
+
+Do not rebuild the entire application from scratch.
+
+Preserve the existing interface and useful components.
+
+Improve existing components instead of creating unnecessary duplicates.
+
+Do not remove working functionality without a technical reason.
+
+Do not create fake integrations or simulated backend success.
+
+Do not use hardcoded demonstration data as a substitute for real
+functionality.
+
+Do not expose secrets or privileged credentials in browser code.
+
+Do not introduce Express.js.
+
+Do not introduce unnecessary infrastructure or databases.
+
+10. Do not add LangChain merely because LangGraph is being used.
+
+11. Do not silently introduce paid AI services or paid fallback
+    providers.
+
+12. Do not silently change the selected architecture.
+
+13. Do not commit secrets or real credentials into the repository.
+
+14. Do not mark an integration complete until its implementation and
+    verification status are accurately documented.
+
+15. Prefer stable, officially supported SDKs and documented APIs.
+
+16. Keep the architecture modular and maintainable.
+
+17. Use TypeScript throughout the application and backend integrations.
+
+18. Preserve meaningful existing functionality even when refactoring its
+    implementation.
+
+19. Do not create multiple competing implementations of authentication,
+    AI routing, persistence or GitHub integration.
+
+20. Work in meaningful implementation phases rather than producing a
+    collection of disconnected code changes.
+
+If a required external service cannot be configured because credentials
+are unavailable, implement its complete integration interface and
+document precisely what external setup remains.
+
+Never invent successful deployment, authorization or integration
+results.
+
+------------------------------------------------------------------------
+
+3.  FIRST: PERFORM A COMPLETE REPOSITORY AUDIT
+
+Before implementing anything, inspect the entire repository.
+
+Inspect:
+
+package.json
+
+README.md
+
+All project documentation
+
+Environment configuration
+
+Vite configuration
+
+Tailwind configuration
+
+TypeScript configuration
+
+Existing frontend application
+
+All components
+
+Existing hooks and utilities
+
+Authentication implementation
+
+Existing backend implementations
+
+Supabase functions
+
+Neon integration
+
+Database schemas and migrations
+
+Cloudflare configuration
+
+AI provider implementations
+
+Streaming implementation
+
+Conversation persistence
+
+Settings and preferences
+
+GitHub integration
+
+Knowledge base and embeddings
+
+File uploads
+
+Security utilities
+
+Existing tests
+
+GitHub Actions
+
+Deployment scripts
+
+Do not rely exclusively on the README.
+
+Inspect the implementation itself.
+
+Create an internal dependency and functionality map before making
+significant changes.
+
+Identify:
+
+Working features.
+
+Partially implemented features.
+
+Broken features.
+
+Duplicate implementations.
+
+Security vulnerabilities.
+
+Incorrect assumptions.
+
+Missing integrations.
+
+Dead code.
+
+Unnecessary dependencies.
+
+Deployment inconsistencies.
+
+Do not stop after writing an audit document. Proceed with
+implementation.
+
+------------------------------------------------------------------------
+
+4.  FINAL TARGET ARCHITECTURE
+
+Use the following architecture as the intended system design.
+
+Frontend
+
+React
+
+TypeScript
+
+Vite
+
+Tailwind CSS
+
+Existing Radix UI components where appropriate
+
+Lucide icons
+
+Existing useful application components
+
+Keep the existing frontend architecture unless a particular
+implementation creates a genuine technical problem.
+
+Cloudflare should host the frontend.
+
+Supabase
+
+Supabase is the primary application backend and identity authority.
+
+Use it for:
+
+Authentication.
+
+User registration.
+
+Login and logout.
+
+Email verification.
+
+Password recovery.
+
+User sessions.
+
+Application PostgreSQL database.
+
+Row Level Security.
+
+Conversation persistence.
+
+Message persistence.
+
+User settings.
+
+User preferences.
+
+Application task records.
+
+Application-facing task status.
+
+File and attachment storage.
+
+Realtime communication.
+
+Use Supabase Auth instead of maintaining a separate custom
+authentication system.
+
+Do not retain conflicting custom password authentication or a second
+independent session authority.
+
+Use Supabase RLS policies for all user-owned records.
+
+A user must never be able to access another user’s conversations,
+messages, settings, files or tasks.
+
+Do not trust user IDs supplied by the browser. Obtain authenticated
+identity from verified server-side authentication.
+
+Use private Realtime channels with appropriate authorization.
+
+Realtime is for progress notifications and application state updates. It
+is not the agent execution engine.
+
+Neon
+
+Neon provides the Node.js execution environment and agent execution
+persistence.
+
+Use Neon Functions for suitable Node.js backend execution.
+
+Use Neon PostgreSQL for:
+
+Agent execution checkpoints.
+
+Intermediate agent results.
+
+Long-running task state.
+
+Execution metadata.
+
+Resumption information.
+
+Agent-specific persistence.
+
+Additional vector storage if genuinely needed.
+
+Do not duplicate all Supabase application data in Neon.
+
+Supabase remains the source of truth for identity and ordinary
+application data.
+
+Neon remains responsible for agent execution state and associated
+workloads.
+
+Use parameterized SQL and appropriate database access controls.
+
+Never expose Neon privileged credentials in the frontend.
+
+IMPORTANT:
+
+Do not assume Neon Functions provide unlimited CPU, unlimited execution
+time or a permanent background worker.
+
+Respect their actual runtime and request limitations.
+
+Verify that the selected Inngest integration and execution model are
+compatible with the available Neon Functions runtime.
+
+If a specific Inngest hosting adapter cannot run directly on Neon
+Functions, design a supported alternative without introducing Express or
+another unnecessary general-purpose backend server.
+
+Document the exact runtime responsibilities.
+
+Inngest
+
+Use Inngest as the durable background workflow and job coordination
+platform.
+
+This is an important architectural decision.
+
+Inngest should handle:
+
+Background task orchestration.
+
+Durable workflow execution.
+
+Event-based task initiation.
+
+Workflow steps.
+
+Automatic retries.
+
+Retry policies.
+
+Concurrency controls.
+
+Execution history.
+
+Scheduling where needed.
+
+Waiting for external events.
+
+Recovery from interrupted steps.
+
+Controlled parallel execution.
+
+Do not recreate an entire workflow engine using ordinary HTTP requests.
+
+Do not use Cloudflare Workflows as a competing primary workflow
+coordinator.
+
+Do not implement a second queue system unless a concrete technical
+requirement justifies it.
+
+Use Inngest’s official SDK and supported integration methods.
+
+Create a clear separation between workflow coordination and the actual
+execution of heavy agent operations.
+
+Inngest coordinates the work. It does not automatically provide
+unlimited compute resources.
+
+Ensure each execution step runs on an appropriate runtime.
+
+Avoid placing computationally expensive LangGraph operations inside a
+Cloudflare Free Worker if they exceed its CPU limit.
+
+Design steps to be:
+
+Small where appropriate.
+
+Idempotent.
+
+Independently retryable.
+
+Persisted.
+
+Observable.
+
+Safe against duplicate execution.
+
+Use unique task and operation identifiers.
+
+Make sure retrying a task does not accidentally create duplicate GitHub
+commits, duplicate messages or repeated external side effects.
+
+LangGraph.js
+
+Use LangGraph.js as the agent orchestration framework.
+
+Do not add LangChain unless a specific required integration cannot
+reasonably be implemented without it.
+
+LangGraph.js should manage the internal agent execution graph.
+
+Implement support for:
+
+Task understanding.
+
+Planning.
+
+Subtask creation.
+
+Conditional execution.
+
+Tool calling.
+
+State management.
+
+Checkpointing.
+
+Resumption.
+
+Retry-aware execution.
+
+Verification.
+
+Human approval.
+
+Final response generation.
+
+Design the graph so that it can handle both ordinary coding tasks and
+more complicated multi-stage tasks.
+
+The graph should not be one enormous function.
+
+Separate the major responsibilities into maintainable nodes.
+
+Examples:
+
+Request analysis.
+
+Context gathering.
+
+Planning.
+
+Subtask scheduling.
+
+Tool execution.
+
+Result inspection.
+
+Verification.
+
+Error recovery.
+
+Approval handling.
+
+10. Final response.
+
+Use LangGraph checkpointing and persistent state.
+
+Do not assume that Inngest and LangGraph checkpoints automatically share
+the same persistence.
+
+Design their relationship explicitly.
+
+Inngest should manage workflow execution and retries.
+
+LangGraph should manage the agent’s internal state and reasoning graph.
+
+Prevent duplicated or conflicting execution state.
+
+------------------------------------------------------------------------
+
+5.  CLOUDFLARE INTEGRATION
+
+Keep Cloudflare as an important part of the architecture.
+
+Use it for:
+
+Frontend hosting.
+
+Workers AI.
+
+Lightweight edge operations.
+
+Request routing where useful.
+
+Caching where useful.
+
+Other small operations that fit its runtime limits.
+
+We specifically want to make intelligent use of Cloudflare Workers
+despite the Free plan’s CPU limitations.
+
+Do not attempt to execute an entire coding agent inside one Worker.
+
+For lightweight operations, break processing into small independently
+executable operations.
+
+Use an internal CPU budget below the 10 ms Free plan request CPU limit,
+preferably targeting approximately 7–8 ms for ordinary operations where
+practical.
+
+Never assume all operations can fit within that budget.
+
+Measure actual CPU usage.
+
+If an operation is too expensive, delegate it to Neon Functions or
+another appropriate runtime.
+
+Use Cloudflare Workers for suitable tasks such as:
+
+Lightweight validation.
+
+Request routing.
+
+Small payload transformations.
+
+Simple authorization checks where appropriate.
+
+Provider routing.
+
+Small API adapters.
+
+Lightweight caching.
+
+Workers AI requests.
+
+Event forwarding.
+
+Do not create unnecessary Worker-to-Worker chains.
+
+Each operation should have a clear reason to execute on Cloudflare.
+
+Do not introduce Cloudflare Workflows as a duplicate of Inngest.
+
+Do not introduce Cloudflare Queues as a duplicate of Inngest without
+demonstrating a specific requirement.
+
+Cloudflare should remain a selective infrastructure layer rather than a
+competing general-purpose backend.
+
+------------------------------------------------------------------------
+
+6.  AI PROVIDER SYSTEM
+
+Implement a modular AI provider architecture.
+
+The intended providers are:
+
+Google Gemini API.
+
+Groq.
+
+Cloudflare Workers AI.
+
+Hugging Face as an optional integration where practical.
+
+The system must support provider-specific models and capabilities.
+
+Do not hardcode one model throughout the application.
+
+Create a centralized provider registry and model capability matrix.
+
+Each model should have metadata such as:
+
+Provider.
+
+Model identifier.
+
+Display name.
+
+Context window where known.
+
+Input capability.
+
+Output capability.
+
+Tool-calling support.
+
+Streaming support.
+
+Availability.
+
+Configuration requirements.
+
+Use official SDKs and APIs where appropriate.
+
+Use a consistent internal provider interface so models can be added or
+removed without rewriting the entire chat system.
+
+API keys and provider configuration
+
+Implement secure configuration for:
+
+Gemini API key.
+
+Groq API key.
+
+Cloudflare account configuration.
+
+Workers AI binding or supported access credentials.
+
+Hugging Face token where required.
+
+Never put privileged API keys in Vite environment variables exposed to
+browser code.
+
+Use server-side secret management.
+
+The user should be able to add or configure their own provider keys
+through the appropriate secure settings interface if BYOK is supported.
+
+Encrypt stored user API keys using a server-side encryption design.
+
+Never return decrypted provider keys to the frontend.
+
+Do not silently fall back to paid models.
+
+If a provider is unavailable, explain the failure and let the user
+select another configured provider.
+
+Never make an unexpected paid API request.
+
+Clearly distinguish between:
+
+Free-tier provider access.
+
+User-provided API keys.
+
+Provider usage limits.
+
+Potentially billable usage.
+
+------------------------------------------------------------------------
+
+7.  CHAT APPLICATION
+
+The application must work as a proper AI chat application before
+advanced developer-agent functionality is considered complete.
+
+Inspect and improve the existing chat UI.
+
+Preserve useful components such as:
+
+Sidebar.
+
+Conversation history.
+
+Message list.
+
+Composer.
+
+Model selector.
+
+Artifact preview.
+
+Markdown rendering.
+
+Code blocks.
+
+File attachments.
+
+Voice dictation.
+
+Export.
+
+Search grounding.
+
+URL context.
+
+Feedback.
+
+Thinking controls.
+
+Existing settings.
+
+Implement real functionality behind every visible control.
+
+Do not leave decorative controls that appear functional but do nothing.
+
+Chat requirements
+
+Create conversations.
+
+Rename conversations.
+
+Delete conversations.
+
+Persist messages.
+
+Load previous conversations.
+
+Support streaming responses.
+
+Support cancellation.
+
+Display errors.
+
+Handle provider failures.
+
+Handle empty responses.
+
+Handle interrupted streams.
+
+Maintain correct message ordering.
+
+Prevent duplicate submissions.
+
+Support code formatting.
+
+Support Markdown.
+
+Support syntax highlighting.
+
+Support copying code.
+
+Support appropriate file attachments.
+
+Display task progress when an agent task is running.
+
+Use a clear separation between normal conversational requests and
+complex background agent tasks.
+
+Ordinary chat should not be forced through the entire coding-agent
+workflow.
+
+Use an appropriate direct streaming path for ordinary chat.
+
+Complex multi-stage work should be submitted to Inngest and executed
+through the agent architecture.
+
+------------------------------------------------------------------------
+
+8.  GITHUB APP INTEGRATION
+
+Implement a proper GitHub App integration.
+
+Do not settle for basic GitHub OAuth if the intended product requires
+installation-based repository permissions.
+
+The GitHub integration should support:
+
+GitHub App installation.
+
+Installation authorization.
+
+Repository selection.
+
+Repository listing.
+
+Branch listing.
+
+Directory inspection.
+
+File inspection.
+
+File content retrieval.
+
+Repository context gathering.
+
+Code-related agent tools.
+
+Branch creation.
+
+File changes.
+
+Commit creation.
+
+Pull request creation.
+
+Pull request inspection.
+
+Webhook processing where needed.
+
+Use short-lived GitHub installation access tokens.
+
+Never expose GitHub App private keys in browser code.
+
+Implement the GitHub App server-side.
+
+Use least-privilege permissions.
+
+Do not request unnecessary GitHub permissions.
+
+GitHub safety rules
+
+The agent must not silently modify the default branch.
+
+Implement clear permission levels:
+
+Read-only repository inspection.
+
+Proposed changes without writing.
+
+Branch creation and changes.
+
+Pull request creation.
+
+Require explicit user approval before consequential write operations.
+
+Use branch-based development.
+
+Never make a direct default-branch commit without explicit
+authorization.
+
+Validate repository, branch and file permissions server-side.
+
+Verify webhook signatures.
+
+Prevent unauthorized repository access.
+
+Provide meaningful errors for expired installation tokens and missing
+permissions.
+
+------------------------------------------------------------------------
+
+9.  AGENT EXECUTION DESIGN
+
+This is one of the most important parts of the application.
+
+The agent must not simply generate a response claiming it completed
+work.
+
+It must actually perform and verify its operations.
+
+Example execution
+
+A user submits:
+
+“Inspect my repository, identify the main problems, fix them, run tests
+and prepare a pull request.”
+
+The execution should follow this general pattern:
+
+Authenticate the user.
+
+Validate the user’s GitHub installation.
+
+Create a task record.
+
+Send the task event to Inngest.
+
+Start the LangGraph execution.
+
+Inspect the repository.
+
+Gather relevant files.
+
+Create an execution plan.
+
+Divide the work into subtasks.
+
+10. Execute appropriate subtasks.
+
+11. Save checkpoints.
+
+12. Verify each completed subtask.
+
+13. Retry eligible failed operations.
+
+14. Request approval where required.
+
+15. Create a working branch when authorized.
+
+16. Apply changes.
+
+17. Run available tests.
+
+18. Inspect the results.
+
+19. Prepare a pull request when authorized.
+
+20. Save the final execution results.
+
+21. Update the task status.
+
+22. Notify the frontend.
+
+Support parallel execution where subtasks are independent.
+
+Do not parallelize operations that depend on previous results.
+
+Implement controlled concurrency to avoid overwhelming provider limits
+or GitHub APIs.
+
+Verification
+
+Each important subtask must have a verification stage.
+
+The agent must distinguish:
+
+Completed successfully.
+
+Completed with warnings.
+
+Failed.
+
+Waiting for approval.
+
+Blocked by missing credentials.
+
+Waiting for external configuration.
+
+Do not report a successful test if the test was never executed.
+
+Do not report a successful deployment if the application was not
+deployed.
+
+Do not fabricate repository modifications.
+
+------------------------------------------------------------------------
+
+10. SUPABASE REALTIME
+
+Implement Supabase Realtime for frontend progress communication.
+
+Use it to deliver meaningful task events, including:
+
+Task created.
+
+Task accepted.
+
+Agent planning.
+
+Subtask started.
+
+Subtask completed.
+
+Subtask failed.
+
+Retry started.
+
+Waiting for approval.
+
+Verification started.
+
+Verification completed.
+
+Task completed.
+
+Task cancelled.
+
+Task failed.
+
+Use private channels with proper authorization.
+
+Do not broadcast sensitive information such as:
+
+API keys.
+
+GitHub tokens.
+
+Private keys.
+
+Raw credentials.
+
+Sensitive internal execution data.
+
+Persist important application-facing task states in Supabase.
+
+Use Neon for agent-specific execution checkpoints and internal execution
+state.
+
+Do not send every internal token or reasoning event through Realtime.
+
+Send useful progress summaries and status transitions.
+
+The frontend should recover its current task status from persistent data
+after a page reload or reconnect.
+
+------------------------------------------------------------------------
+
+11. DATABASE ARCHITECTURE
+
+Design the Supabase database and Neon persistence layer carefully.
+
+Avoid duplicate ownership of the same data.
+
+Supabase tables
+
+Create or improve the required application tables.
+
+Expected areas include:
+
+Profiles.
+
+Conversations.
+
+Messages.
+
+User settings.
+
+Provider configurations.
+
+User tasks.
+
+Task status and summaries.
+
+GitHub installation metadata.
+
+File metadata.
+
+Usage records.
+
+Feedback.
+
+Adjust names and structure based on the existing implementation.
+
+Every user-owned table must have appropriate RLS policies.
+
+Create indexes for commonly queried columns.
+
+Use foreign keys and appropriate deletion behavior.
+
+Create migrations rather than relying on manual SQL instructions alone.
+
+Neon tables
+
+Create the required agent execution persistence.
+
+Expected areas include:
+
+Agent executions.
+
+LangGraph checkpoints.
+
+Execution state.
+
+Subtask metadata.
+
+Intermediate outputs.
+
+Retry metadata.
+
+Execution logs.
+
+Recovery information.
+
+Use appropriate indexes and retention policies.
+
+Do not store unnecessary sensitive information.
+
+Document how Supabase user identity is securely associated with Neon
+execution records.
+
+------------------------------------------------------------------------
+
+12. AUTHENTICATION AND SECURITY
+
+Use Supabase Auth as the single authentication authority.
+
+Implement:
+
+Registration.
+
+Login.
+
+Logout.
+
+Email verification.
+
+Password recovery.
+
+Session refresh.
+
+Protected application routes.
+
+Secure backend authentication checks.
+
+Remove the old custom password and session implementation if it
+conflicts with Supabase Auth.
+
+Do not introduce a second authenticator-app-based two-factor system
+unless a specific requirement is established.
+
+Implement proper authorization checks on all privileged backend
+operations.
+
+Apply security principles including:
+
+Least privilege.
+
+Input validation.
+
+Output validation.
+
+Rate limiting.
+
+Secure cookies where applicable.
+
+CSRF protection where relevant.
+
+CORS restrictions.
+
+Webhook signature verification.
+
+Secret isolation.
+
+RLS.
+
+SQL parameterization.
+
+Safe file handling.
+
+Protection against cross-user data access.
+
+Never trust browser-supplied roles, user IDs, repository permissions or
+authorization claims without server-side verification.
+
+------------------------------------------------------------------------
+
+13. SETTINGS AND USER EXPERIENCE
+
+Inspect the existing settings interface.
+
+Complete the functionality rather than replacing it unnecessarily.
+
+Settings should cover appropriate areas such as:
+
+General preferences.
+
+Appearance.
+
+Default model.
+
+Default provider.
+
+AI behavior.
+
+Thinking depth.
+
+GitHub connection.
+
+Repository preferences.
+
+Provider API keys.
+
+Usage information.
+
+Account settings.
+
+Privacy and security.
+
+Persist settings where appropriate.
+
+Sensitive credentials must be handled server-side.
+
+Provide clear connection status for external providers.
+
+Display whether a provider is:
+
+Connected.
+
+Not configured.
+
+Invalid.
+
+Temporarily unavailable.
+
+Do not display fake connected states.
+
+Keep the UI professional, responsive and consistent.
+
+Preserve the existing Brilina Forge visual identity unless improvements
+are needed.
+
+------------------------------------------------------------------------
+
+14. ENVIRONMENT CONFIGURATION
+
+Create a complete and accurate .env.example.
+
+Organize configuration by service.
+
+Include only variables actually required by the implementation.
+
+Likely configuration areas include:
+
+Supabase
+
+Supabase project URL.
+
+Supabase publishable/anon key as appropriate.
+
+Supabase service-role key, server-side only.
+
+Supabase database connection configuration if required.
+
+Neon
+
+Neon database connection string.
+
+Any required Neon Function configuration.
+
+Inngest
+
+Inngest event key.
+
+Inngest signing key.
+
+Any required environment configuration for the selected SDK integration.
+
+Google Gemini
+
+Gemini API key.
+
+Groq
+
+Groq API key.
+
+Cloudflare
+
+Cloudflare account identifier where required.
+
+Workers AI binding or credentials where required.
+
+Cloudflare deployment configuration.
+
+GitHub App
+
+GitHub App ID.
+
+GitHub App private key.
+
+GitHub App client ID where required.
+
+GitHub App client secret where required.
+
+GitHub App webhook secret.
+
+GitHub App callback URL.
+
+GitHub App installation configuration.
+
+Application
+
+Application URL.
+
+Allowed origins.
+
+Authentication redirect URLs.
+
+Environment mode.
+
+Do not assume every listed variable is necessary.
+
+Determine the actual requirements from the implemented integrations.
+
+Document the correct variable names and where each value comes from.
+
+Never put service-role keys, Neon database credentials, Inngest signing
+keys, GitHub private keys or provider secrets into frontend-exposed Vite
+variables.
+
+Clearly distinguish public configuration from server-only secrets.
+
+Do not use fake production credentials.
+
+------------------------------------------------------------------------
+
+15. DEPLOYMENT AND EXTERNAL CONFIGURATION
+
+Prepare the application for deployment.
+
+Use Cloudflare for the frontend hosting target.
+
+Prepare the correct build configuration.
+
+Prepare the required deployment configuration files.
+
+Document the required external steps.
+
+The user should not need to guess which secrets or configuration values
+are missing.
+
+Create a detailed deployment guide covering:
+
+Supabase project creation.
+
+Database migrations.
+
+Authentication configuration.
+
+Email verification and redirect URLs.
+
+Supabase Storage configuration.
+
+RLS policy verification.
+
+Supabase Realtime configuration.
+
+Neon project creation.
+
+Neon database creation.
+
+10. Neon Functions deployment.
+
+11. Neon connection configuration.
+
+12. Inngest account setup.
+
+13. Inngest application configuration.
+
+14. Inngest endpoint registration.
+
+15. GitHub App registration.
+
+16. GitHub App permission configuration.
+
+17. GitHub webhook setup.
+
+18. Gemini API key configuration.
+
+19. Groq API key configuration.
+
+20. Cloudflare account and Workers AI configuration.
+
+21. Cloudflare frontend deployment.
+
+22. Domain configuration.
+
+23. Production environment variables.
+
+24. Smoke tests.
+
+For each item, explain:
+
+Where to obtain the value.
+
+Where to enter it.
+
+Whether it is public or secret.
+
+Which service consumes it.
+
+Whether deployment or redeployment is required.
+
+Do not claim that an external account has been created or configured
+unless that actually happened.
+
+------------------------------------------------------------------------
+
+16. TESTING AND QUALITY ASSURANCE
+
+Implement meaningful automated tests.
+
+Do not limit testing to TypeScript compilation.
+
+Include tests for:
+
+Authentication.
+
+Authorization.
+
+RLS assumptions and access isolation.
+
+Conversation persistence.
+
+Message persistence.
+
+Provider routing.
+
+Streaming.
+
+Error handling.
+
+Inngest event handling.
+
+Workflow retries.
+
+Idempotency.
+
+LangGraph execution.
+
+Checkpoint persistence.
+
+Resume behavior.
+
+Task status transitions.
+
+Realtime notifications.
+
+GitHub authorization.
+
+Repository access.
+
+Approval requirements.
+
+File and branch operations.
+
+Use mocks only where external services genuinely cannot be reached.
+
+Clearly distinguish mocked tests from real integration tests.
+
+Add tests for important failure cases.
+
+Examples:
+
+Expired GitHub installation token.
+
+Missing provider key.
+
+Inngest step failure.
+
+Interrupted agent execution.
+
+Unauthorized task access.
+
+Duplicate event delivery.
+
+Provider timeout.
+
+Realtime disconnection.
+
+Invalid uploaded file.
+
+Missing database configuration.
+
+Run the available tests and fix failures.
+
+Do not hide failures or weaken tests merely to obtain a passing result.
+
+------------------------------------------------------------------------
+
+17. OBSERVABILITY AND ERROR HANDLING
+
+Implement useful structured logging.
+
+Track:
+
+Task IDs.
+
+Workflow IDs.
+
+Execution IDs.
+
+Subtask IDs.
+
+Provider requests.
+
+Retry attempts.
+
+Execution status.
+
+Failure reasons.
+
+Duration.
+
+Usage where available.
+
+Do not log sensitive credentials or private user content unnecessarily.
+
+Provide clear user-facing errors.
+
+Provide enough server-side diagnostics to investigate failures.
+
+Make it possible to identify whether a failure occurred in:
+
+Supabase.
+
+Inngest.
+
+Neon.
+
+LangGraph.
+
+GitHub.
+
+An AI provider.
+
+Cloudflare.
+
+The frontend.
+
+------------------------------------------------------------------------
+
+18. COST AND RESOURCE CONTROL
+
+The application should be designed around free and low-cost
+infrastructure where practical.
+
+Do not introduce hidden paid fallbacks.
+
+Do not automatically select a paid model if a free provider fails.
+
+Implement configurable usage limits and concurrency controls.
+
+Avoid arbitrary global restrictions such as a fixed number of daily
+messages unless there is a real technical or business reason.
+
+Support per-user and per-provider usage tracking.
+
+Clearly identify services that may generate costs.
+
+Prevent accidental repeated AI calls.
+
+Use caching where appropriate.
+
+Avoid excessive Realtime events.
+
+Avoid unnecessary background tasks.
+
+Do not run duplicate agent executions for the same task.
+
+Make cancellation and timeout behavior explicit.
+
+The system must remain usable when one optional provider is unavailable.
+
+------------------------------------------------------------------------
+
+19. DOCUMENTATION
+
+Update the project documentation.
+
+Create or improve:
+
+README.md
+
+Architecture documentation.
+
+Environment configuration documentation.
+
+Deployment guide.
+
+Database setup guide.
+
+GitHub App setup guide.
+
+Inngest setup guide.
+
+Neon setup guide.
+
+Supabase setup guide.
+
+AI provider configuration guide.
+
+Testing guide.
+
+Known limitations.
+
+Keep documentation practical.
+
+Do not create dozens of unnecessary documents.
+
+Explain the actual implementation rather than describing an aspirational
+architecture.
+
+Remove outdated instructions that conflict with the new design.
+
+------------------------------------------------------------------------
+
+20. IMPLEMENTATION PHASES
+
+Implement in meaningful phases.
+
+Do not stop after the first phase and ask for permission to continue.
+
+Phase 1 — Audit and foundation
+
+Inspect the existing repository.
+
+Identify existing functionality.
+
+Resolve architecture conflicts.
+
+Correct project identity.
+
+Remove obsolete backend paths.
+
+Establish a consistent configuration system.
+
+Preserve working UI components.
+
+Phase 2 — Supabase integration
+
+Implement Supabase Auth.
+
+Implement application database access.
+
+Implement migrations.
+
+Implement RLS.
+
+Implement conversation and message persistence.
+
+Implement settings persistence.
+
+Implement storage integration.
+
+Phase 3 — AI provider architecture
+
+Implement provider abstraction.
+
+Implement Gemini.
+
+Implement Groq.
+
+Implement Cloudflare Workers AI.
+
+Implement optional Hugging Face support where practical.
+
+Implement streaming.
+
+Implement error handling.
+
+Implement secure server-side configuration.
+
+Phase 4 — Inngest integration
+
+Implement the official Inngest SDK.
+
+Create the workflow endpoint using a supported runtime.
+
+Implement task submission.
+
+Implement durable workflow functions.
+
+Implement retries.
+
+Implement concurrency controls.
+
+Implement idempotency.
+
+Implement failure recovery.
+
+Implement task lifecycle persistence.
+
+Phase 5 — Neon and LangGraph.js
+
+Implement Neon Functions integration.
+
+Implement Neon persistence.
+
+Implement LangGraph.js.
+
+Implement graph nodes.
+
+Implement task planning.
+
+Implement subtasks.
+
+Implement checkpoints.
+
+Implement resumption.
+
+Implement verification.
+
+Implement human approval.
+
+Phase 6 — Supabase Realtime
+
+Implement private channels.
+
+Implement task progress updates.
+
+Implement reconnection behavior.
+
+Implement frontend status synchronization.
+
+Ensure persistent task state remains recoverable after reload.
+
+Phase 7 — GitHub App
+
+Implement installation-based authentication.
+
+Implement repository access.
+
+Implement repository inspection tools.
+
+Implement branch and file operations.
+
+Implement approval boundaries.
+
+Implement pull request creation.
+
+Implement webhook verification.
+
+Phase 8 — Frontend completion
+
+Complete chat functionality.
+
+Complete settings.
+
+Complete conversation history.
+
+Complete provider selection.
+
+Complete GitHub settings.
+
+Complete task progress display.
+
+Complete error states.
+
+Complete responsive behavior.
+
+Phase 9 — Testing and production preparation
+
+Run type checking.
+
+Run linting.
+
+Run unit tests.
+
+Run integration tests where possible.
+
+Run build.
+
+Fix all implementation issues.
+
+Verify deployment configuration.
+
+Update documentation.
+
+Produce a precise external setup checklist.
+
+These phases may be reorganized where technical dependencies require it,
+but all requirements must be addressed.
+
+------------------------------------------------------------------------
+
+21. IMPORTANT INTEGRATION RULES
+
+Before implementing an external integration:
+
+Check the current official documentation.
+
+Verify the SDK and runtime compatibility.
+
+Verify the correct API methods.
+
+Verify current limitations.
+
+Use supported integration patterns.
+
+Avoid obsolete examples.
+
+Avoid inventing SDK methods.
+
+Do not assume that an integration works merely because TypeScript
+accepts it.
+
+Pay particular attention to:
+
+Inngest SDK compatibility with the selected Neon Functions runtime.
+
+LangGraph.js checkpoint persistence.
+
+Neon Functions request and execution constraints.
+
+Supabase Auth server-side verification.
+
+Supabase Realtime private channel authorization.
+
+Cloudflare Workers CPU limits.
+
+GitHub App installation token handling.
+
+If a direct integration is unsupported, implement a technically sound
+alternative and document the reason.
+
+Do not introduce Express as a workaround.
+
+Do not quietly change the architecture.
+
+------------------------------------------------------------------------
+
+22. ACCEPTANCE CRITERIA
+
+The application should not be considered implementation-complete until
+the following are addressed.
+
+Frontend
+
+Existing application loads.
+
+Authentication screens work with Supabase.
+
+Users can create and access conversations.
+
+Messages persist.
+
+Streaming works with configured providers.
+
+Settings are functional.
+
+Task progress is displayed.
+
+Errors are handled correctly.
+
+Responsive interface works.
+
+Backend
+
+Supabase is the identity authority.
+
+RLS protects user data.
+
+Neon execution persistence works.
+
+Inngest receives and executes events.
+
+LangGraph runs actual agent workflows.
+
+Checkpoints persist.
+
+Retries work.
+
+Resumption works.
+
+Realtime reports task status.
+
+GitHub App authorization works when configured.
+
+Agent
+
+Can inspect a repository.
+
+Can create a plan.
+
+Can execute subtasks.
+
+Can verify completed work.
+
+Can recover from eligible failures.
+
+Can request approval.
+
+Can prepare changes on a branch.
+
+Can create a pull request after authorization.
+
+Security
+
+No exposed privileged secrets.
+
+No cross-user data access.
+
+No unauthorized repository modifications.
+
+No fake authentication.
+
+No insecure trust in browser-supplied identity.
+
+No unverified webhook acceptance.
+
+Deployment
+
+Production build succeeds.
+
+Environment variables are documented.
+
+Required deployment configuration exists.
+
+Database migrations are available.
+
+Deployment instructions are complete.
+
+Missing external credentials are explicitly listed.
+
+------------------------------------------------------------------------
+
+23. FINAL REPORT REQUIRED
+
+After completing the implementation, provide a structured report.
+
+Include:
+
+A. What was implemented
+
+List actual completed features.
+
+B. What was improved
+
+Explain significant architectural and code improvements.
+
+C. What was removed
+
+List obsolete or conflicting implementations removed and why.
+
+D. Architecture
+
+Describe the final responsibilities of:
+
+React/Vite.
+
+Supabase.
+
+Inngest.
+
+Neon.
+
+LangGraph.js.
+
+Cloudflare.
+
+GitHub App.
+
+AI providers.
+
+E. Files changed
+
+List the important files created, updated or removed.
+
+F. Tests
+
+Report actual test commands and results.
+
+Separate:
+
+Passed.
+
+Failed.
+
+Not run.
+
+Blocked by missing external configuration.
+
+G. External setup remaining
+
+Provide a precise checklist of everything I must configure manually.
+
+For every missing item, include:
+
+Service.
+
+Required URL or secret.
+
+Where to obtain it.
+
+Where to configure it.
+
+Whether a redeployment is required.
+
+H. Known limitations
+
+State anything that remains incomplete or unverified.
+
+I. Final readiness assessment
+
+Use these categories:
+
+Implemented and verified.
+
+Implemented but awaiting credentials.
+
+Implemented but awaiting live external integration tests.
+
+Not implemented.
+
+Blocked by platform limitation.
+
+Do not call the project production-ready merely because the frontend
+builds.
+
+------------------------------------------------------------------------
+
+FINAL INSTRUCTION
+
+Your task is to turn the existing Brilina Forge AI project into a
+coherent, functional AI development application using the architecture
+defined above.
+
+Do not return a theoretical architecture proposal.
+
+Inspect the repository, make the required code changes, integrate the
+services, implement the workflows, complete the UI, add database
+migrations, implement security, test the application and prepare
+deployment.
+
+The intended final arrangement is:
+
+React + Vite + Supabase + Inngest + Neon Functions + Neon PostgreSQL +
+LangGraph.js + Cloudflare + GitHub App.
+
+Supabase handles application identity and data.
+
+Inngest handles durable workflow coordination.
+
+Neon provides the appropriate Node.js execution environment and agent
+persistence.
+
+LangGraph.js manages the agent’s internal execution graph.
+
+Cloudflare provides frontend hosting, Workers AI and lightweight edge
+capabilities.
+
+GitHub App provides secure repository access.
+
+The AI provider layer supports Gemini, Groq and Cloudflare Workers AI,
+with Hugging Face as an optional provider.
+
+Do not add unnecessary platforms, duplicate infrastructure or
+frameworks.
+
+Prioritize correctness, security, maintainability, cost awareness and
+actual working functionality over architectural complexity.
+
+Proceed with implementation.

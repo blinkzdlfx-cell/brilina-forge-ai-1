@@ -45,7 +45,7 @@ export const DEFAULT_SETTINGS: ChatSettings = {
     branch: 'main',
     accessMode: 'read-only',
     selectedPaths: [],
-    oauthConnected: false,
+    appInstalled: false,
   },
 };
 

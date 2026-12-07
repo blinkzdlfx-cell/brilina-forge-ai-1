@@ -116,24 +116,42 @@ export function ModelChartModal({
                                 <span>Speed</span>
                                 <span>{entry.latencyScore}</span>
                               </div>
-                              <div className="mt-0.5 h-1.5 w-full rounded-full bg-zinc-800">
-                                <div
-                                  className="h-1.5 rounded-full bg-[#2f7bff]"
-                                  style={{ width: `${entry.latencyScore}%` }}
+                              <svg
+                                viewBox="0 0 100 6"
+                                preserveAspectRatio="none"
+                                aria-label={`Speed score ${entry.latencyScore}`}
+                                className="mt-0.5 h-1.5 w-full rounded-full bg-zinc-800"
+                              >
+                                <rect
+                                  x="0"
+                                  y="0"
+                                  width={Math.max(0, Math.min(100, entry.latencyScore))}
+                                  height="6"
+                                  rx="3"
+                                  className="fill-[#2f7bff]"
                                 />
-                              </div>
+                              </svg>
                             </div>
                             <div>
                               <div className="flex justify-between text-[11px] text-zinc-400">
                                 <span>Reasoning</span>
                                 <span>{entry.reasoningScore}</span>
                               </div>
-                              <div className="mt-0.5 h-1.5 w-full rounded-full bg-zinc-800">
-                                <div
-                                  className="h-1.5 rounded-full bg-emerald-500"
-                                  style={{ width: `${entry.reasoningScore}%` }}
+                              <svg
+                                viewBox="0 0 100 6"
+                                preserveAspectRatio="none"
+                                aria-label={`Reasoning score ${entry.reasoningScore}`}
+                                className="mt-0.5 h-1.5 w-full rounded-full bg-zinc-800"
+                              >
+                                <rect
+                                  x="0"
+                                  y="0"
+                                  width={Math.max(0, Math.min(100, entry.reasoningScore))}
+                                  height="6"
+                                  rx="3"
+                                  className="fill-emerald-500"
                                 />
-                              </div>
+                              </svg>
                             </div>
                           </div>
                         </td>

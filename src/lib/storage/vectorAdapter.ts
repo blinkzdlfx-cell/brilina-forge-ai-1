@@ -34,14 +34,6 @@ export interface VectorSearchMatch {
   similarity: number;
 }
 
-export interface StoredUserRecord {
-  id: string;
-  email: string;
-  displayName: string;
-  passwordHash: string;
-  createdAt: number;
-}
-
 export interface UsageLogRecord {
   userId: string;
   provider: AIProviderId;
@@ -59,9 +51,6 @@ export interface VectorStoreAdapter {
     minScore?: number,
     userId?: string,
   ): Promise<VectorSearchMatch[]>;
-  createUser(user: StoredUserRecord): Promise<StoredUserRecord>;
-  findUserByEmail(email: string): Promise<StoredUserRecord | null>;
-  findUserById(userId: string): Promise<StoredUserRecord | null>;
   listConversations(userId: string): Promise<Conversation[]>;
   upsertConversation(userId: string, conv: Conversation): Promise<void>;
   deleteConversation(userId: string, conversationId: string): Promise<void>;
@@ -190,60 +179,6 @@ export class NeonHttpVectorAdapter implements VectorStoreAdapter {
     }));
   }
 
-  async createUser(user: StoredUserRecord): Promise<StoredUserRecord> {
-    await this.runQuery(
-      `INSERT INTO users (id, email, display_name, password_hash)
-       VALUES ($1, $2, $3, $4)`,
-      [user.id, user.email.toLowerCase(), user.displayName, user.passwordHash],
-    );
-    return user;
-  }
-
-  async findUserByEmail(email: string): Promise<StoredUserRecord | null> {
-    const rows = await this.runQuery<{
-      id: string;
-      email: string;
-      display_name: string;
-      password_hash: string;
-      created_at: string;
-    }>(
-      `SELECT id, email, display_name, password_hash, created_at
-       FROM users WHERE email = $1 LIMIT 1`,
-      [email.toLowerCase()],
-    );
-    const row = rows[0];
-    if (!row) return null;
-    return {
-      id: row.id,
-      email: row.email,
-      displayName: row.display_name,
-      passwordHash: row.password_hash,
-      createdAt: new Date(row.created_at).getTime() || Date.now(),
-    };
-  }
-
-  async findUserById(userId: string): Promise<StoredUserRecord | null> {
-    const rows = await this.runQuery<{
-      id: string;
-      email: string;
-      display_name: string;
-      password_hash: string;
-      created_at: string;
-    }>(
-      `SELECT id, email, display_name, password_hash, created_at
-       FROM users WHERE id = $1 LIMIT 1`,
-      [userId],
-    );
-    const row = rows[0];
-    if (!row) return null;
-    return {
-      id: row.id,
-      email: row.email,
-      displayName: row.display_name,
-      passwordHash: row.password_hash,
-      createdAt: new Date(row.created_at).getTime() || Date.now(),
-    };
-  }
 
   async listConversations(userId: string): Promise<Conversation[]> {
     const convRows = await this.runQuery<{
@@ -474,79 +409,6 @@ export class SupabaseVectorAdapter implements VectorStoreAdapter {
     }));
   }
 
-  async createUser(user: StoredUserRecord): Promise<StoredUserRecord> {
-    const res = await fetch(`${this.baseUrl}/rest/v1/users`, {
-      method: 'POST',
-      headers: this.headers({ Prefer: 'return=minimal' }),
-      body: JSON.stringify({
-        id: user.id,
-        email: user.email.toLowerCase(),
-        display_name: user.displayName,
-        password_hash: user.passwordHash,
-      }),
-    });
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      throw new Error(`Supabase user create error (${res.status}): ${errText}`);
-    }
-    return user;
-  }
-
-  async findUserByEmail(email: string): Promise<StoredUserRecord | null> {
-    const qs = new URLSearchParams({
-      email: `eq.${email.toLowerCase()}`,
-      select: 'id,email,display_name,password_hash,created_at',
-      limit: '1',
-    });
-    const res = await fetch(`${this.baseUrl}/rest/v1/users?${qs.toString()}`, {
-      headers: this.headers(),
-    });
-    if (!res.ok) return null;
-    const rows = (await res.json()) as Array<{
-      id: string;
-      email: string;
-      display_name: string;
-      password_hash: string;
-      created_at: string;
-    }>;
-    const row = rows[0];
-    if (!row) return null;
-    return {
-      id: row.id,
-      email: row.email,
-      displayName: row.display_name,
-      passwordHash: row.password_hash,
-      createdAt: new Date(row.created_at).getTime() || Date.now(),
-    };
-  }
-
-  async findUserById(userId: string): Promise<StoredUserRecord | null> {
-    const qs = new URLSearchParams({
-      id: `eq.${userId}`,
-      select: 'id,email,display_name,password_hash,created_at',
-      limit: '1',
-    });
-    const res = await fetch(`${this.baseUrl}/rest/v1/users?${qs.toString()}`, {
-      headers: this.headers(),
-    });
-    if (!res.ok) return null;
-    const rows = (await res.json()) as Array<{
-      id: string;
-      email: string;
-      display_name: string;
-      password_hash: string;
-      created_at: string;
-    }>;
-    const row = rows[0];
-    if (!row) return null;
-    return {
-      id: row.id,
-      email: row.email,
-      displayName: row.display_name,
-      passwordHash: row.password_hash,
-      createdAt: new Date(row.created_at).getTime() || Date.now(),
-    };
-  }
 
   async listConversations(userId: string): Promise<Conversation[]> {
     const qs = new URLSearchParams({
@@ -697,8 +559,6 @@ export class SupabaseVectorAdapter implements VectorStoreAdapter {
 export class InMemoryVectorAdapter implements VectorStoreAdapter {
   readonly provider: DbProvider = 'local';
   private chunks: KnowledgeChunk[] = [];
-  private usersByEmail = new Map<string, StoredUserRecord>();
-  private usersById = new Map<string, StoredUserRecord>();
   private conversationsByUser = new Map<string, Map<string, Conversation>>();
   private usageLogs: UsageLogRecord[] = [];
 
@@ -722,21 +582,6 @@ export class InMemoryVectorAdapter implements VectorStoreAdapter {
       content: h.chunk.content,
       similarity: h.score,
     }));
-  }
-
-  async createUser(user: StoredUserRecord): Promise<StoredUserRecord> {
-    const emailKey = user.email.toLowerCase();
-    this.usersByEmail.set(emailKey, user);
-    this.usersById.set(user.id, user);
-    return user;
-  }
-
-  async findUserByEmail(email: string): Promise<StoredUserRecord | null> {
-    return this.usersByEmail.get(email.toLowerCase()) ?? null;
-  }
-
-  async findUserById(userId: string): Promise<StoredUserRecord | null> {
-    return this.usersById.get(userId) ?? null;
   }
 
   async listConversations(userId: string): Promise<Conversation[]> {

@@ -1,6 +1,6 @@
 {
-  "name": "Pray Sphere AI",
-  "description": "Dark-mode AI chat workspace powered by Gemini with streaming responses, markdown tables, syntax-highlighted code blocks, voice dictation, and local history.",
+  "name": "Brilina Forge AI",
+  "description": "Brilina Forge AI — Multi-provider AI development assistant with Supabase Auth & Realtime, Inngest durable workflows, LangGraph.js on Neon Functions & Postgres, Cloudflare Workers edge hosting, and GitHub App repository workflows.",
   "requestFramePermissions": ["microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

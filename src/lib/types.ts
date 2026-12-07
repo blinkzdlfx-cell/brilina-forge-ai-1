@@ -16,6 +16,29 @@ export type AIModelId =
 
 export type ThinkingDepth = 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH';
 
+export type ProviderReadinessStatus =
+  | 'connected'
+  | 'not_configured'
+  | 'invalid'
+  | 'unavailable';
+
+export type GitHubPermissionLevel =
+  | 'read-only'
+  | 'propose-changes'
+  | 'branch-commit'
+  | 'pull-request';
+
+export type AgentTaskStatus =
+  | 'task_created'
+  | 'planning'
+  | 'subtask_started'
+  | 'subtask_completed'
+  | 'waiting_for_approval'
+  | 'verifying'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
 export interface ModelOption {
   id: AIModelId;
   provider: AIProviderId;
@@ -24,6 +47,8 @@ export interface ModelOption {
   description: string;
   supportsThinking: boolean;
   supportsGrounding: boolean;
+  freeTierSupported: boolean;
+  requiresByokOrSecret: boolean;
 }
 
 export interface Attachment {
@@ -34,6 +59,7 @@ export interface Attachment {
   kind: 'file' | 'image' | 'drive' | 'github';
   dataUrl?: string;
   textContent?: string;
+  storagePath?: string;
 }
 
 export interface GroundingSource {
@@ -51,7 +77,13 @@ export interface TokenUsage {
 export interface ToolPart {
   id: string;
   title: string;
-  kind: 'file-context' | 'drive-doc' | 'json-output' | 'vector-rag' | 'github-repo' | 'agent-tool';
+  kind:
+    | 'file-context'
+    | 'drive-doc'
+    | 'json-output'
+    | 'vector-rag'
+    | 'github-repo'
+    | 'agent-tool';
   summary: string;
   metadata?: Record<string, string>;
 }
@@ -84,16 +116,107 @@ export interface Conversation {
 export interface GitHubConfig {
   repo: string; // owner/repo
   branch: string;
-  accessMode: 'read-only' | 'patch-pr';
+  accessMode: GitHubPermissionLevel;
+  installationId?: number;
+  accountLogin?: string;
   selectedPaths: string[];
-  oauthConnected: boolean;
-  username?: string;
+  appInstalled: boolean;
+}
+
+export interface GitHubInstallationRecord {
+  id: string;
+  installationId: number;
+  accountLogin: string;
+  accountType: string;
+  selectedRepo?: string;
+  defaultBranch: string;
+  permissionLevel: GitHubPermissionLevel;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface AuthUser {
   userId: string;
   email: string;
   displayName: string;
+  emailConfirmed?: boolean;
+}
+
+export interface ProviderConfigSummary {
+  provider: AIProviderId;
+  hasByokKey: boolean;
+  keyHint?: string;
+  accountId?: string;
+  isEnabled: boolean;
+  systemConfigured: boolean;
+  status: ProviderReadinessStatus;
+  lastVerifiedAt?: string;
+}
+
+export interface AgentSubtaskSummary {
+  stepIndex: number;
+  title: string;
+  toolName?: string;
+  status: 'pending' | 'in_progress' | 'completed' | 'failed' | 'skipped' | 'waiting_for_approval';
+  attempt: number;
+  outputSummary?: string;
+  errorMessage?: string;
+}
+
+export interface AgentApprovalPayload {
+  action: 'branch-commit' | 'pull-request';
+  repo: string;
+  baseBranch: string;
+  targetBranch: string;
+  commitMessage: string;
+  prTitle?: string;
+  prBody?: string;
+  files: Array<{
+    path: string;
+    operation: 'create' | 'update';
+    contentPreview: string;
+  }>;
+}
+
+export interface UserTaskRecord {
+  id: string;
+  userId: string;
+  conversationId?: string;
+  title: string;
+  prompt: string;
+  provider: AIProviderId;
+  model: AIModelId;
+  status: AgentTaskStatus;
+  idempotencyKey: string;
+  inngestRunId?: string;
+  neonExecutionId?: string;
+  currentStage: string;
+  progressPercent: number;
+  approvalRequired: boolean;
+  approvalPayload?: AgentApprovalPayload;
+  approvalDecision?: 'approved' | 'rejected';
+  resultSummary?: string;
+  errorMessage?: string;
+  githubRepo?: string;
+  githubBranch?: string;
+  githubPrUrl?: string;
+  subtasks?: AgentSubtaskSummary[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TaskProgressEvent {
+  taskId: string;
+  userId: string;
+  status: AgentTaskStatus;
+  stage: string;
+  progressPercent: number;
+  message: string;
+  timestamp: string;
+  approvalRequired?: boolean;
+  resultSummary?: string;
+  errorMessage?: string;
+  githubPrUrl?: string;
 }
 
 export interface ChatSettings {

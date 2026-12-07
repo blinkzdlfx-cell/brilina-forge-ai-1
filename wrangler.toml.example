@@ -1,25 +1,15 @@
 # ==============================================================================
-# Brilina Forge AI - Cloudflare Workers / Pages Configuration Example
+# Brilina Forge AI — Cloudflare Workers Configuration (Static Assets + Edge AI)
 # ==============================================================================
-# Copy this file to `wrangler.toml` when deploying to Cloudflare Free Plan.
-# Free Plan Limits to design around:
-#   - 100,000 requests/day
-#   - 10 ms CPU time per request (NOTE: awaiting SSE network I/O from Gemini,
-#     Groq, Hugging Face, Neon HTTP, or Supabase REST does NOT count toward
-#     the 10ms CPU budget; only synchronous JavaScript execution counts!)
-#   - Workers AI Free: 10,000 Neurons/day via [ai] binding = "AI"
-#   - Use `ctx.waitUntil(...)` for background embedding / usage log writes.
+# Role in architecture:
+#   - Serves static React+Vite frontend (`./dist`)
+#   - Runs Cloudflare Workers AI (`[ai]`) within the 10ms CPU Free Tier budget
+#   - Routes heavy agent / Inngest / LangGraph / GitHub App / BYOK endpoints to
+#     `NEON_FUNCTIONS_URL` (NO Cloudflare Queues/Workflows duplicating Inngest).
 #
 # Secrets Commands:
-#   npx wrangler secret put GEMINI_API_KEY
-#   npx wrangler secret put GROQ_API_KEY             # optional Groq models
-#   npx wrangler secret put HF_TOKEN                 # optional Hugging Face models
-#   npx wrangler secret put SESSION_SECRET           # HMAC-SHA256 auth tokens
-#   npx wrangler secret put GITHUB_CLIENT_ID         # optional GitHub OAuth
-#   npx wrangler secret put GITHUB_CLIENT_SECRET     # optional GitHub OAuth
-#   npx wrangler secret put NEON_DATABASE_URL        # if DB_PROVIDER = "neon"
-#   npx wrangler secret put SUPABASE_URL             # if DB_PROVIDER = "supabase"
-#   npx wrangler secret put SUPABASE_SERVICE_ROLE_KEY
+#   npx wrangler secret put NEON_FUNCTIONS_URL
+#   npx wrangler secret put ALLOWED_ORIGIN
 #   npx wrangler deploy
 # ==============================================================================
 
@@ -32,26 +22,11 @@ compatibility_flags = ["nodejs_compat"]
 directory = "./dist"
 binding = "ASSETS"
 
-[vars]
-# Switch between "local", "neon", or "supabase" without code changes
-DB_PROVIDER = "neon"
-
 # Cloudflare Workers AI Free Binding (10,000 Neurons/day)
 # [ai]
 # binding = "AI"
 
-# Optional Cloudflare Workers KV (Free: 100K reads/day — caches embeddings)
+# Optional Cloudflare Workers KV (Free: 100K reads/day)
 # [[kv_namespaces]]
 # binding = "CACHE_KV"
 # id = "<YOUR_KV_NAMESPACE_ID>"
-
-# Optional Cloudflare D1 (Free: 5M rows read/day, 100K writes/day, 5 GB storage)
-# [[d1_databases]]
-# binding = "DB"
-# database_name = "brilina_forge_db"
-# database_id = "<YOUR_D1_DATABASE_ID>"
-
-# Optional Cloudflare Vectorize (Free: 30M queried vector dimensions/mo)
-# [[vectorize]]
-# binding = "VECTOR_INDEX"
-# index_name = "brilina-knowledge-768"

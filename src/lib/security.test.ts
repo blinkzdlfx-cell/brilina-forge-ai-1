@@ -1,36 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  createSessionToken,
   evaluateSafeArithmetic,
-  hashPassword,
   parseSafeGitHubRepo,
   SlidingWindowRateLimiter,
-  verifyPassword,
-  verifySessionToken,
+  validateSafeBranch,
+  validateSafeGitHubFilePath,
 } from './security';
-
-test('hashPassword and verifyPassword validate scrypt hashes securely', () => {
-  const hash = hashPassword('BrilinaForge2026!');
-  assert.ok(hash.includes(':'));
-  assert.equal(verifyPassword('BrilinaForge2026!', hash), true);
-  assert.equal(verifyPassword('WrongPassword', hash), false);
-});
-
-test('createSessionToken and verifySessionToken round-trip and reject tampering', () => {
-  const token = createSessionToken({
-    userId: 'u-123',
-    email: 'dev@brilina.ai',
-    displayName: 'Brilina Dev',
-  });
-  const payload = verifySessionToken(token);
-  assert.ok(payload);
-  assert.equal(payload.userId, 'u-123');
-  assert.equal(payload.email, 'dev@brilina.ai');
-
-  const tampered = `${token.slice(0, -3)}xxx`;
-  assert.equal(verifySessionToken(tampered), null);
-});
 
 test('evaluateSafeArithmetic computes expressions without eval', () => {
   assert.equal(evaluateSafeArithmetic('(12 + 8) * 3 - 4 / 2'), 58);
@@ -60,4 +36,16 @@ test('parseSafeGitHubRepo accepts valid repos and rejects SSRF/traversal', () =>
   );
   assert.equal(parseSafeGitHubRepo('../../etc/passwd'), null);
   assert.equal(parseSafeGitHubRepo('http://127.0.0.1/repo'), null);
+});
+
+test('validateSafeGitHubFilePath rejects traversal and backslashes', () => {
+  assert.equal(validateSafeGitHubFilePath('/src/App.tsx'), 'src/App.tsx');
+  assert.equal(validateSafeGitHubFilePath('../secrets.env'), null);
+  assert.equal(validateSafeGitHubFilePath('src\\bad.ts'), null);
+});
+
+test('validateSafeBranch normalizes suspicious branch names safely', () => {
+  assert.equal(validateSafeBranch('feat/agent-ui'), 'feat/agent-ui');
+  assert.equal(validateSafeBranch('../main'), 'main');
+  assert.equal(validateSafeBranch(''), 'main');
 });

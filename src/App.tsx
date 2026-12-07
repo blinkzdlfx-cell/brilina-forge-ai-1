@@ -1,19 +1,23 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
+  Bot,
   Check,
   ChevronDown,
   Copy,
   Download,
   FolderGit2,
+  KeyRound,
   Menu,
   PanelLeftOpen,
   Server,
   Settings as SettingsIcon,
   Share,
+  ShieldCheck,
   Trash2,
   UserRound,
 } from 'lucide-react';
+import { AgentTasksPanel } from './components/AgentTasksPanel';
 import {
   ArtifactPreviewPane,
   type ActiveArtifact,
@@ -25,6 +29,7 @@ import { GitHubSettingsSection } from './components/GitHubSettingsSection';
 import { KnowledgeModal } from './components/KnowledgeModal';
 import { MessageList } from './components/MessageList';
 import { ModelChartModal } from './components/ModelChartModal';
+import { ProviderSettingsSection } from './components/ProviderSettingsSection';
 import { Sidebar } from './components/Sidebar';
 import { Button } from './components/ui/button';
 import {
@@ -58,12 +63,22 @@ import {
   embedSearchQuery,
   fetchHealthStatus,
   fetchSyncedConversations,
+  fetchSyncedSettings,
+  fetchUsageSummary,
   getProviderForModel,
   MODEL_OPTIONS,
+  saveSyncedSettings,
   streamChatResponse,
+  submitMessageFeedback,
   syncConversationToCloud,
   type HealthStatus,
 } from './lib/gemini';
+import {
+  getSupabaseBrowserClient,
+  isSupabaseBrowserConfigured,
+  mapSupabaseSessionToUser,
+  signOutSupabase,
+} from './lib/supabase/client';
 import type {
   AIModelId,
   AIProviderId,
@@ -181,7 +196,15 @@ export default function App() {
     ok: true,
     app: 'Brilina Forge AI',
     dbProvider: 'local',
+    supabaseConfigured: false,
+    neonConfigured: false,
+    inngestConfigured: false,
+    encryptionConfigured: false,
     githubOauthConfigured: false,
+    githubApp: {
+      configured: false,
+      webhookConfigured: false,
+    },
     providers: {
       gemini: true,
       groq: false,
@@ -193,6 +216,7 @@ export default function App() {
   // Security rule: auth session token stays strictly in React state memory
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authRecoveryMode, setAuthRecoveryMode] = useState(false);
 
   const [toolOptions, setToolOptions] = useState<ComposerToolOptions>({
     useGoogleSearch: false,
@@ -211,16 +235,23 @@ export default function App() {
   const [isStreaming, setIsStreaming] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<
-    'general' | 'github' | 'stack'
+    'general' | 'providers' | 'github' | 'stack' | 'account'
   >('general');
   const [shareOpen, setShareOpen] = useState(false);
   const [knowledgeOpen, setKnowledgeOpen] = useState(false);
   const [modelChartOpen, setModelChartOpen] = useState(false);
+  const [tasksOpen, setTasksOpen] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
   const [shareCopied, setShareCopied] = useState(false);
   const [activeArtifact, setActiveArtifact] = useState<ActiveArtifact | null>(
     null,
   );
+  const [usageSummary, setUsageSummary] = useState<{
+    totalRequests: number;
+    totalPromptTokens: number;
+    totalOutputTokens: number;
+    byProvider: Record<string, { requests: number; tokens: number }>;
+  } | null>(null);
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -311,14 +342,7 @@ export default function App() {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [activeConversation.messages.length, isStreaming]);
 
-  const handleOpenSettingsTab = (
-    tab: 'general' | 'github' | 'stack' = 'general',
-  ) => {
-    setSettingsTab(tab);
-    setSettingsOpen(true);
-  };
-
-  const handleAuthenticated = async (token: string, user: AuthUser) => {
+  const hydrateAuthenticatedUser = async (token: string, user: AuthUser) => {
     setAuthToken(token);
     setAuthUser(user);
     setSettings((prev) => ({
@@ -326,7 +350,10 @@ export default function App() {
       userName: user.displayName || prev.userName,
     }));
     try {
-      const remote = await fetchSyncedConversations(token);
+      const [remote, remoteSettings] = await Promise.all([
+        fetchSyncedConversations(token).catch(() => []),
+        fetchSyncedSettings(token).catch(() => null),
+      ]);
       if (remote.length > 0) {
         setConversations((prev) => {
           const map = new Map<string, Conversation>();
@@ -339,20 +366,95 @@ export default function App() {
           );
         });
       }
+      if (remoteSettings) {
+        setSettings((prev) => ({
+          ...prev,
+          ...remoteSettings,
+          github: {
+            ...prev.github,
+            ...(remoteSettings.github ?? {}),
+          },
+        }));
+      }
     } catch {
       // Non-fatal: continue with local conversations
     }
   };
 
-  const handleSignOut = () => {
-    if (authToken) {
-      void fetch('/api/auth/logout', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${authToken}` },
-      }).catch(() => {});
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const search = new URLSearchParams(window.location.search);
+      if (
+        search.get('auth_recovery') === '1' ||
+        window.location.hash.includes('type=recovery')
+      ) {
+        setAuthRecoveryMode(true);
+        setAuthOpen(true);
+      }
     }
+
+    const client = getSupabaseBrowserClient();
+    if (!client) return;
+
+    void client.auth.getSession().then(({ data }) => {
+      const mapped = mapSupabaseSessionToUser(data.session);
+      if (mapped.token && mapped.user) {
+        void hydrateAuthenticatedUser(mapped.token, mapped.user);
+      }
+    });
+
+    const { data: listener } = client.auth.onAuthStateChange((event, session) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        setAuthRecoveryMode(true);
+        setAuthOpen(true);
+      }
+      const mapped = mapSupabaseSessionToUser(session);
+      if (mapped.token && mapped.user) {
+        setAuthToken(mapped.token);
+        setAuthUser(mapped.user);
+      } else if (event === 'SIGNED_OUT') {
+        setAuthToken(null);
+        setAuthUser(null);
+        setUsageSummary(null);
+      }
+    });
+
+    return () => {
+      listener.subscription.unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!authToken) return;
+    const timer = setTimeout(() => {
+      void saveSyncedSettings(authToken, settings).catch(() => {});
+    }, 800);
+    return () => clearTimeout(timer);
+  }, [settings, authToken]);
+
+  useEffect(() => {
+    if (!settingsOpen || settingsTab !== 'stack' || !authToken) return;
+    void fetchUsageSummary(authToken)
+      .then(setUsageSummary)
+      .catch(() => {});
+  }, [settingsOpen, settingsTab, authToken]);
+
+  const handleOpenSettingsTab = (
+    tab: 'general' | 'providers' | 'github' | 'stack' | 'account' = 'general',
+  ) => {
+    setSettingsTab(tab);
+    setSettingsOpen(true);
+  };
+
+  const handleAuthenticated = async (token: string, user: AuthUser) => {
+    await hydrateAuthenticatedUser(token, user);
+  };
+
+  const handleSignOut = () => {
+    void signOutSupabase();
     setAuthToken(null);
     setAuthUser(null);
+    setUsageSummary(null);
   };
 
   const handleNewChat = () => {
@@ -715,6 +817,15 @@ export default function App() {
     messageId: string,
     feedback: 'like' | 'dislike',
   ) => {
+    const current = activeConversation.messages.find((m) => m.id === messageId);
+    const nextRating = current?.feedback === feedback ? null : feedback;
+    if (authToken && nextRating) {
+      void submitMessageFeedback(authToken, {
+        conversationId: activeConversation.id,
+        messageId,
+        rating: nextRating,
+      }).catch(() => {});
+    }
     setConversations((prev) =>
       prev.map((conv) => {
         if (conv.id !== activeConversation.id) return conv;
@@ -722,7 +833,7 @@ export default function App() {
           ...conv,
           messages: conv.messages.map((m) =>
             m.id === messageId
-              ? { ...m, feedback: m.feedback === feedback ? null : feedback }
+              ? { ...m, feedback: nextRating }
               : m,
           ),
         };
@@ -829,6 +940,7 @@ export default function App() {
         onSelectChat={handleSelectChat}
         onRenameChat={handleRenameChat}
         onDeleteChat={handleDeleteChat}
+        onOpenTasks={() => setTasksOpen(true)}
         onOpenKnowledge={() => setKnowledgeOpen(true)}
         onOpenModelChart={() => setModelChartOpen(true)}
         onOpenSettings={(tab) => handleOpenSettingsTab(tab)}
@@ -927,6 +1039,18 @@ export default function App() {
               type="button"
               variant="ghost"
               size="sm"
+              onClick={() => setTasksOpen(true)}
+              aria-label="Open Durable Agent Tasks"
+              className="hidden sm:inline-flex h-8 gap-1.5 rounded-lg px-2.5 text-xs text-zinc-300 hover:bg-zinc-900 hover:text-white whitespace-nowrap shrink-0"
+            >
+              <Bot className="h-3.5 w-3.5 text-[#2f7bff]" />
+              <span>Tasks</span>
+            </Button>
+
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
               onClick={() => setModelChartOpen(true)}
               aria-label="Open 2026-2028 AI Model Chart"
               className="hidden md:inline-flex h-8 gap-1.5 rounded-lg px-2.5 text-xs text-zinc-300 hover:bg-zinc-900 hover:text-white whitespace-nowrap shrink-0"
@@ -986,6 +1110,8 @@ export default function App() {
               isStreaming={isStreaming}
               activeProvider={activeProvider}
               githubRepo={settings.github.repo}
+              authToken={authToken}
+              conversationId={activeConversation.id}
               attachments={composerAttachments}
               onAttachmentsChange={setComposerAttachments}
               toolOptions={toolOptions}
@@ -1005,12 +1131,27 @@ export default function App() {
         </div>
       </main>
 
-      {/* Account Sign In / Registration Modal */}
+      {/* Durable Background Agent Workflows Panel */}
+      <AgentTasksPanel
+        open={tasksOpen}
+        onOpenChange={setTasksOpen}
+        authUser={authUser}
+        authToken={authToken}
+        activeModel={activeConversation.model}
+        conversationId={activeConversation.id}
+        githubConfig={settings.github}
+        inngestConfigured={health.inngestConfigured}
+        onOpenAuth={() => setAuthOpen(true)}
+      />
+
+      {/* Supabase Account Sign In / Registration / Recovery Modal */}
       <AuthModal
         open={authOpen}
         onOpenChange={setAuthOpen}
         user={authUser}
         dbProvider={health.dbProvider}
+        recoveryMode={authRecoveryMode}
+        onRecoveryComplete={() => setAuthRecoveryMode(false)}
         onAuthenticated={handleAuthenticated}
         onSignOut={handleSignOut}
       />
@@ -1021,6 +1162,7 @@ export default function App() {
         onOpenChange={setKnowledgeOpen}
         chunks={knowledgeChunks}
         dbProvider={health.dbProvider}
+        authToken={authToken}
         onAddChunks={(newChunks) =>
           setKnowledgeChunks((prev) => [...prev, ...newChunks])
         }
@@ -1038,58 +1180,44 @@ export default function App() {
         dbProvider={health.dbProvider}
       />
 
-      {/* Tabbed Settings Modal: General | GitHub & Coding | Stack & Secrets */}
+      {/* Tabbed Settings Modal: General | AI Providers | GitHub App | Usage & Stack | Account */}
       <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>
         <DialogContent className="max-w-2xl max-h-[88vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Brilina Forge AI Settings</DialogTitle>
             <DialogDescription>
-              Configure workspace defaults, GitHub Codex coding context, and
-              portable Neon / Supabase / Cloudflare deployment status.
+              Manage workspace defaults, encrypted BYOK AI provider keys, GitHub
+              App installations, and Neon / Supabase / Inngest readiness.
             </DialogDescription>
           </DialogHeader>
 
           {/* Settings Tabs */}
-          <div className="mt-4 flex items-center gap-1 rounded-xl border border-zinc-800 bg-[#0b0b0b] p-1">
-            <button
-              type="button"
-              onClick={() => setSettingsTab('general')}
-              className={cn(
-                'flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap',
-                settingsTab === 'general'
-                  ? 'bg-zinc-800 text-white'
-                  : 'text-zinc-400 hover:text-zinc-200',
-              )}
-            >
-              <SettingsIcon className="h-3.5 w-3.5" />
-              <span>General</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setSettingsTab('github')}
-              className={cn(
-                'flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap',
-                settingsTab === 'github'
-                  ? 'bg-zinc-800 text-white'
-                  : 'text-zinc-400 hover:text-zinc-200',
-              )}
-            >
-              <FolderGit2 className="h-3.5 w-3.5" />
-              <span>GitHub &amp; Coding</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setSettingsTab('stack')}
-              className={cn(
-                'flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap',
-                settingsTab === 'stack'
-                  ? 'bg-zinc-800 text-white'
-                  : 'text-zinc-400 hover:text-zinc-200',
-              )}
-            >
-              <Server className="h-3.5 w-3.5" />
-              <span>Stack &amp; Secrets</span>
-            </button>
+          <div className="mt-4 flex flex-wrap items-center gap-1 rounded-xl border border-zinc-800 bg-[#0b0b0b] p-1">
+            {[
+              { id: 'general' as const, label: 'General', icon: SettingsIcon },
+              { id: 'providers' as const, label: 'AI Providers', icon: KeyRound },
+              { id: 'github' as const, label: 'GitHub App', icon: FolderGit2 },
+              { id: 'stack' as const, label: 'Usage & Stack', icon: Server },
+              { id: 'account' as const, label: 'Account', icon: UserRound },
+            ].map((tab) => {
+              const Icon = tab.icon;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setSettingsTab(tab.id)}
+                  className={cn(
+                    'flex flex-1 min-w-[100px] items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap',
+                    settingsTab === tab.id
+                      ? 'bg-zinc-800 text-white'
+                      : 'text-zinc-400 hover:text-zinc-200',
+                  )}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
           </div>
 
           <div className="mt-4">
@@ -1226,10 +1354,20 @@ export default function App() {
               </div>
             )}
 
+            {settingsTab === 'providers' && (
+              <ProviderSettingsSection
+                authToken={authToken}
+                encryptionConfigured={health.encryptionConfigured}
+                onProvidersChanged={() =>
+                  void fetchHealthStatus().then(setHealth).catch(() => {})
+                }
+              />
+            )}
+
             {settingsTab === 'github' && (
               <GitHubSettingsSection
                 config={settings.github}
-                oauthConfigured={health.githubOauthConfigured}
+                githubAppStatus={health.githubApp}
                 authToken={authToken}
                 onUpdateConfig={(next) =>
                   setSettings((prev) => ({ ...prev, github: next }))
@@ -1247,7 +1385,69 @@ export default function App() {
               <div className="space-y-3">
                 <div className="rounded-xl border border-zinc-800 bg-[#0b0b0b] p-4 space-y-2.5">
                   <p className="text-sm font-medium text-white">
-                    AI Provider Secret Readiness
+                    System Infrastructure &amp; Orchestration Readiness
+                  </p>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-xs">
+                    {[
+                      {
+                        label: 'Supabase Auth, DB & Realtime',
+                        env: 'SUPABASE_URL + SERVICE_ROLE_KEY',
+                        ready: Boolean(health.supabaseConfigured),
+                      },
+                      {
+                        label: 'Neon Execution & Checkpointer',
+                        env: 'DATABASE_URL / NEON_DATABASE_URL',
+                        ready: Boolean(health.neonConfigured),
+                      },
+                      {
+                        label: 'Inngest Durable Orchestrator',
+                        env: 'INNGEST_EVENT_KEY + SIGNING_KEY',
+                        ready: Boolean(health.inngestConfigured),
+                      },
+                      {
+                        label: 'BYOK AES-256-GCM Vault',
+                        env: 'ENCRYPTION_KEY',
+                        ready: Boolean(health.encryptionConfigured),
+                      },
+                      {
+                        label: 'GitHub App Installation Flow',
+                        env: 'GITHUB_APP_ID + PRIVATE_KEY',
+                        ready: Boolean(health.githubApp?.configured),
+                      },
+                      {
+                        label: 'GitHub Webhook HMAC',
+                        env: 'GITHUB_WEBHOOK_SECRET',
+                        ready: Boolean(health.githubApp?.webhookConfigured),
+                      },
+                    ].map((item) => (
+                      <div
+                        key={item.label}
+                        className="flex items-center justify-between rounded-lg border border-zinc-800 bg-black px-3 py-2"
+                      >
+                        <div className="min-w-0 pr-2">
+                          <p className="font-medium text-zinc-200 truncate">
+                            {item.label}
+                          </p>
+                          <p className="font-mono text-[11px] text-zinc-500 truncate">
+                            {item.env}
+                          </p>
+                        </div>
+                        <span
+                          className={cn(
+                            'text-[11px] font-medium shrink-0',
+                            item.ready ? 'text-emerald-400' : 'text-zinc-500',
+                          )}
+                        >
+                          {item.ready ? 'Ready' : 'Not set'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-zinc-800 bg-[#0b0b0b] p-4 space-y-2.5">
+                  <p className="text-sm font-medium text-white">
+                    Server AI Provider Fallback Secrets
                   </p>
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-xs">
                     {[
@@ -1276,17 +1476,17 @@ export default function App() {
                         key={item.label}
                         className="flex items-center justify-between rounded-lg border border-zinc-800 bg-black px-3 py-2"
                       >
-                        <div>
-                          <p className="font-medium text-zinc-200">
+                        <div className="min-w-0 pr-2">
+                          <p className="font-medium text-zinc-200 truncate">
                             {item.label}
                           </p>
-                          <p className="font-mono text-[11px] text-zinc-500">
+                          <p className="font-mono text-[11px] text-zinc-500 truncate">
                             {item.env}
                           </p>
                         </div>
                         <span
                           className={cn(
-                            'text-[11px] font-medium',
+                            'text-[11px] font-medium shrink-0',
                             item.ready ? 'text-emerald-400' : 'text-zinc-500',
                           )}
                         >
@@ -1297,28 +1497,97 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="rounded-xl border border-zinc-800 bg-[#0b0b0b] p-4 text-xs text-zinc-400 space-y-1.5">
-                  <p>
-                    Active Vector &amp; Persistence Adapter:{' '}
-                    <span className="font-mono text-zinc-200">
-                      {health.dbProvider}
-                    </span>
-                  </p>
-                  <p>
-                    GitHub OAuth App Secrets:{' '}
-                    <span className="font-mono text-zinc-200">
-                      {health.githubOauthConfigured ? 'Configured' : 'Not set'}
-                    </span>
-                  </p>
-                  <p>
-                    All API keys and database credentials are loaded strictly on
-                    the server via Secrets or Wrangler/Supabase environment
-                    variables—never entered or persisted in browser inputs. See{' '}
-                    <span className="font-mono text-zinc-200">
-                      docs/DEPLOYMENT_GUIDE.md
-                    </span>
-                    .
-                  </p>
+                <div className="rounded-xl border border-zinc-800 bg-[#0b0b0b] p-4 text-xs space-y-2">
+                  <p className="font-medium text-white">Account Token Usage</p>
+                  {!authToken ? (
+                    <p className="text-zinc-400">
+                      Sign in with Supabase Auth to view persisted token and
+                      provider usage metrics.
+                    </p>
+                  ) : usageSummary ? (
+                    <div className="space-y-1.5 text-zinc-300 tabular-nums">
+                      <p>
+                        Total Requests:{' '}
+                        <strong className="text-white">
+                          {usageSummary.totalRequests}
+                        </strong>{' '}
+                        · Prompt Tokens:{' '}
+                        <strong className="text-white">
+                          {usageSummary.totalPromptTokens}
+                        </strong>{' '}
+                        · Output Tokens:{' '}
+                        <strong className="text-white">
+                          {usageSummary.totalOutputTokens}
+                        </strong>
+                      </p>
+                      {Object.keys(usageSummary.byProvider).length > 0 && (
+                        <div className="flex flex-wrap gap-2 pt-1">
+                          {Object.entries(usageSummary.byProvider).map(
+                            ([prov, stats]) => (
+                              <span
+                                key={prov}
+                                className="rounded-md border border-zinc-800 bg-black px-2 py-1 font-mono text-[11px]"
+                              >
+                                {prov}: {stats.requests} req · {stats.tokens} tok
+                              </span>
+                            ),
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="text-zinc-400">
+                      No usage records logged yet for this account.
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {settingsTab === 'account' && (
+              <div className="rounded-xl border border-zinc-800 bg-[#0b0b0b] p-4 space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="text-sm font-medium text-white flex items-center gap-1.5">
+                      <ShieldCheck className="h-4 w-4 text-emerald-400" />
+                      <span>Supabase Cloud Account</span>
+                    </p>
+                    <p className="mt-1 text-xs text-zinc-400">
+                      {authUser
+                        ? `Signed in as ${authUser.displayName} (${authUser.email}).`
+                        : 'Sign in with Supabase Auth to unlock encrypted BYOK keys, synced conversations, private storage uploads, GitHub App installations, and durable background agent tasks.'}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800 pt-3 text-xs text-zinc-500">
+                  <span>
+                    Supabase client configured:{' '}
+                    <code className="font-mono text-zinc-300">
+                      {isSupabaseBrowserConfigured() ? 'Yes' : 'No'}
+                    </code>
+                  </span>
+                  <div className="flex gap-2">
+                    {authUser && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={handleSignOut}
+                      >
+                        Sign Out
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => {
+                        setSettingsOpen(false);
+                        setAuthOpen(true);
+                      }}
+                    >
+                      {authUser ? 'Manage Account' : 'Sign In / Create Account'}
+                    </Button>
+                  </div>
                 </div>
               </div>
             )}

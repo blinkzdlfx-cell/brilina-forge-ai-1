@@ -1,0 +1,1654 @@
+/**
+ * ============================================================================
+ * Brilina Forge AI — Unified Web-Fetch API Router (Node 24 / Neon Functions)
+ * ============================================================================
+ * Standard Request -> Response router shared by:
+ *   1. `server.ts` (local dev/prod Node `http` server + Vite middleware, zero Express)
+ *   2. `neon/functions/api.ts` (Neon Functions Node 24 Web Fetch runtime)
+ *
+ * Security invariants:
+ *   - Identity & user data strictly verified via Supabase JWT (`verifySupabaseRequestUser`)
+ *   - BYOK keys encrypted AES-256-GCM at rest in Supabase; raw keys never returned
+ *   - No silent fallback across paid/external AI providers
+ *   - GitHub App short-lived installation tokens minted & cached server-side only
+ *   - Webhook HMAC verified over raw request body bytes before JSON parsing
+ */
+import crypto from 'crypto';
+import {
+  Type,
+  type FunctionDeclaration,
+  type GoogleGenAI,
+} from '@google/genai';
+import { serve as serveInngest } from 'inngest/edge';
+import { inngest } from '../inngest/client';
+import { runAgentTaskWorkflow } from '../inngest/functions/agentTask';
+import {
+  buildGeminiContents,
+  buildOpenAICompatibleUpstreamRequest,
+  createServerGeminiClient,
+  formatGeminiError,
+  mapThinkingLevel,
+  verifyProviderApiKey,
+  type UnifiedChatMessage,
+} from '../lib/ai/providers';
+import {
+  getSystemProviderReadiness,
+  ProviderConfigurationError,
+  resolveModelAndProvider,
+  resolveProviderCredentials,
+} from '../lib/ai/registry';
+import { isEncryptionConfigured } from '../lib/crypto/keyVault';
+import {
+  getGitHubAppStatus,
+  getRepositoryFile,
+  getRepositoryTree,
+  isGitHubAppConfigured,
+  listInstallationMetadata,
+  listInstallationRepositories,
+  listRepositoryBranches,
+  verifyGitHubWebhookSignature,
+} from '../lib/github/app';
+import {
+  getNeonExecutionStore,
+  isNeonDatabaseConfigured,
+} from '../lib/neon/executionStore';
+import {
+  evaluateSafeArithmetic,
+  SlidingWindowRateLimiter,
+  validateSafeBranch,
+} from '../lib/security';
+import { createVectorStoreAdapter } from '../lib/storage/vectorAdapter';
+import {
+  createOrGetIdempotentUserTask,
+  deleteUserByokProviderKey,
+  deleteUserConversation,
+  getUserDecryptedByokKey,
+  getUserSettings,
+  getUserTaskById,
+  isSupabaseServerConfigured,
+  listProviderConfigSummaries,
+  listUserConversations,
+  listUserGitHubInstallations,
+  listUserTasks,
+  listUserUsageSummary,
+  queryUserKnowledgeChunks,
+  recordUserUsage,
+  saveUserByokProviderKey,
+  saveUserMessageFeedback,
+  saveUserSettings,
+  updateUserTaskStatus,
+  uploadUserAttachmentToStorage,
+  upsertGitHubInstallation,
+  upsertUserConversation,
+  upsertUserKnowledgeChunks,
+  verifySupabaseRequestUser,
+} from '../lib/supabase/server';
+import type {
+  AIModelId,
+  AIProviderId,
+  ChatSettings,
+  Conversation,
+  GitHubPermissionLevel,
+  TokenUsage,
+  ToolPart,
+} from '../lib/types';
+import { chunkText, type KnowledgeChunk } from '../lib/vectorUtils';
+
+const DEFAULT_SYSTEM_INSTRUCTION =
+  'You are Brilina Forge AI, a helpful AI assistant. Always format tables using Markdown tables. Always format JSON using code blocks.';
+
+const localFallbackVectorStore = createVectorStoreAdapter(process.env);
+const chatRateLimiter = new SlidingWindowRateLimiter(30, 60_000);
+const embedRateLimiter = new SlidingWindowRateLimiter(60, 60_000);
+
+const inngestHandler = serveInngest({
+  client: inngest,
+  functions: [runAgentTaskWorkflow],
+});
+
+const AGENT_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
+  {
+    name: 'get_utc_timestamp',
+    description: 'Get the current UTC date and ISO timestamp.',
+    parameters: { type: Type.OBJECT, properties: {} },
+  },
+  {
+    name: 'evaluate_math',
+    description:
+      'Safely evaluate a deterministic arithmetic expression (+, -, *, /, %, ^, parentheses).',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        expression: {
+          type: Type.STRING,
+          description: 'Arithmetic expression such as (128 * 4.5) / 3',
+        },
+      },
+      required: ['expression'],
+    },
+  },
+  {
+    name: 'search_knowledge_base',
+    description:
+      'Run semantic vector search across the user indexed Knowledge Base documents.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        query: {
+          type: Type.STRING,
+          description: 'Semantic search query to match indexed knowledge chunks.',
+        },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'inspect_github_file',
+    description:
+      'Read a source file from the connected GitHub repository (or a specified public owner/repo) to ground coding answers.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        repo: {
+          type: Type.STRING,
+          description: 'GitHub repository in owner/repo format.',
+        },
+        path: {
+          type: Type.STRING,
+          description: 'Relative path inside the repository.',
+        },
+        branch: {
+          type: Type.STRING,
+          description: 'Branch name (defaults to connected branch or main).',
+        },
+      },
+      required: ['path'],
+    },
+  },
+];
+
+function corsHeaders(env: Record<string, string | undefined> = process.env): Record<string, string> {
+  return {
+    'Access-Control-Allow-Origin': env.ALLOWED_ORIGIN?.trim() || '*',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Hub-Signature-256, X-GitHub-Event',
+  };
+}
+
+function jsonRes(
+  data: unknown,
+  status: number = 200,
+  extraHeaders: Record<string, string> = {},
+): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'Content-Type': 'application/json',
+      ...corsHeaders(),
+      ...extraHeaders,
+    },
+  });
+}
+
+async function readJsonBody<T = Record<string, unknown>>(
+  request: Request,
+): Promise<T | null> {
+  try {
+    return (await request.json()) as T;
+  } catch {
+    return null;
+  }
+}
+
+async function generateGeminiEmbeddings(
+  ai: GoogleGenAI,
+  texts: string[],
+): Promise<number[][]> {
+  const vectors: number[][] = [];
+  for (const text of texts) {
+    const result = await ai.models.embedContent({
+      model: 'gemini-embedding-2',
+      contents: text,
+      config: { outputDimensionality: 768 },
+    });
+    vectors.push(result.embeddings?.[0]?.values ?? []);
+  }
+  return vectors;
+}
+
+async function resolveUserInstallationId(
+  userId: string | undefined,
+  requestedInstallationId?: number,
+): Promise<number | undefined> {
+  if (requestedInstallationId && requestedInstallationId > 0) {
+    return requestedInstallationId;
+  }
+  if (!userId) return undefined;
+  const installs = await listUserGitHubInstallations(userId);
+  return installs[0]?.installationId;
+}
+
+export async function handleApiRequest(request: Request): Promise<Response> {
+  const url = new URL(request.url);
+  const pathname = url.pathname.replace(/\/+$/, '') || '/';
+  const method = request.method.toUpperCase();
+
+  if (method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: corsHeaders() });
+  }
+
+  // --------------------------------------------------------------------------
+  // 1. Inngest Serve Endpoint (`/api/inngest`)
+  // --------------------------------------------------------------------------
+  if (pathname === '/api/inngest') {
+    if (!request.headers.get('host')) {
+      const adaptedReq = {
+        url: request.url,
+        method: request.method,
+        text: () => request.text(),
+        headers: {
+          get: (key: string) =>
+            request.headers.get(key) ??
+            (key.toLowerCase() === 'host' ? url.host || 'localhost:3000' : null),
+        },
+      } as unknown as Request;
+      return inngestHandler(adaptedReq);
+    }
+    return inngestHandler(request);
+  }
+
+  // --------------------------------------------------------------------------
+  // 2. Honest System Health & Readiness (`/api/health`)
+  // --------------------------------------------------------------------------
+  if (pathname === '/api/health' && method === 'GET') {
+    const supabaseConfigured = isSupabaseServerConfigured(process.env);
+    const neonConfigured = isNeonDatabaseConfigured(process.env);
+    const ghAppStatus = getGitHubAppStatus(process.env);
+    const providers = getSystemProviderReadiness(process.env);
+
+    return jsonRes({
+      ok: true,
+      app: 'Brilina Forge AI',
+      dbProvider: supabaseConfigured ? 'supabase+neon' : neonConfigured ? 'neon' : 'local',
+      supabaseConfigured,
+      neonConfigured,
+      inngestConfigured: Boolean(
+        process.env.INNGEST_EVENT_KEY?.trim() ||
+          process.env.INNGEST_SIGNING_KEY?.trim() ||
+          process.env.INNGEST_BASE_URL?.trim(),
+      ),
+      encryptionConfigured: isEncryptionConfigured(process.env),
+      githubApp: ghAppStatus,
+      githubOauthConfigured: ghAppStatus.configured,
+      providers,
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // 3. GitHub Webhook Endpoint (`/api/github/webhook`)
+  // --------------------------------------------------------------------------
+  if (pathname === '/api/github/webhook' && method === 'POST') {
+    const rawBody = await request.text();
+    const signature = request.headers.get('x-hub-signature-256');
+    const webhookSecret = process.env.GITHUB_WEBHOOK_SECRET?.trim();
+
+    if (!webhookSecret) {
+      return jsonRes(
+        { error: 'GITHUB_WEBHOOK_SECRET is not configured on the server.' },
+        503,
+      );
+    }
+
+    if (!verifyGitHubWebhookSignature(rawBody, signature, webhookSecret)) {
+      return jsonRes({ error: 'Invalid GitHub webhook signature.' }, 401);
+    }
+
+    const eventType = request.headers.get('x-github-event') || 'unknown';
+    let payload: Record<string, unknown> = {};
+    try {
+      payload = JSON.parse(rawBody) as Record<string, unknown>;
+    } catch {
+      return jsonRes({ error: 'Malformed JSON payload.' }, 400);
+    }
+
+    return jsonRes({
+      ok: true,
+      receivedEvent: eventType,
+      action: typeof payload.action === 'string' ? payload.action : undefined,
+      installationId:
+        typeof (payload.installation as { id?: number } | undefined)?.id === 'number'
+          ? (payload.installation as { id: number }).id
+          : undefined,
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // 4. Conversations (Supabase Auth + PostgreSQL)
+  // --------------------------------------------------------------------------
+  if (pathname === '/api/conversations' && method === 'GET') {
+    const user = await verifySupabaseRequestUser(request);
+    if (!user) return jsonRes({ error: 'Authentication required.' }, 401);
+    try {
+      const conversations = await listUserConversations(user.userId);
+      return jsonRes({ conversations });
+    } catch (err) {
+      return jsonRes(
+        { error: err instanceof Error ? err.message : 'Failed to load conversations.' },
+        500,
+      );
+    }
+  }
+
+  if (pathname === '/api/conversations' && method === 'PUT') {
+    const user = await verifySupabaseRequestUser(request);
+    if (!user) return jsonRes({ error: 'Authentication required.' }, 401);
+    const body = await readJsonBody<{ conversation?: Conversation }>(request);
+    if (!body?.conversation?.id) {
+      return jsonRes({ error: 'Conversation payload with id is required.' }, 400);
+    }
+    try {
+      await upsertUserConversation(user.userId, body.conversation);
+      return jsonRes({ ok: true });
+    } catch (err) {
+      return jsonRes(
+        { error: err instanceof Error ? err.message : 'Failed to sync conversation.' },
+        500,
+      );
+    }
+  }
+
+  if (pathname.startsWith('/api/conversations/') && method === 'DELETE') {
+    const user = await verifySupabaseRequestUser(request);
+    if (!user) return jsonRes({ error: 'Authentication required.' }, 401);
+    const convId = decodeURIComponent(pathname.slice('/api/conversations/'.length));
+    if (!convId) return jsonRes({ error: 'Conversation ID is required.' }, 400);
+    try {
+      await deleteUserConversation(user.userId, convId);
+      return jsonRes({ ok: true });
+    } catch (err) {
+      return jsonRes(
+        { error: err instanceof Error ? err.message : 'Failed to delete conversation.' },
+        500,
+      );
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // 5. User Settings (Supabase PostgreSQL)
+  // --------------------------------------------------------------------------
+  if (pathname === '/api/settings' && method === 'GET') {
+    const user = await verifySupabaseRequestUser(request);
+    if (!user) return jsonRes({ error: 'Authentication required.' }, 401);
+    try {
+      const settings = await getUserSettings(user.userId);
+      return jsonRes({ settings });
+    } catch (err) {
+      return jsonRes(
+        { error: err instanceof Error ? err.message : 'Failed to load settings.' },
+        500,
+      );
+    }
+  }
+
+  if (pathname === '/api/settings' && method === 'PUT') {
+    const user = await verifySupabaseRequestUser(request);
+    if (!user) return jsonRes({ error: 'Authentication required.' }, 401);
+    const body = await readJsonBody<{ settings?: ChatSettings }>(request);
+    if (!body?.settings) {
+      return jsonRes({ error: 'Settings payload is required.' }, 400);
+    }
+    try {
+      await saveUserSettings(user.userId, body.settings);
+      return jsonRes({ ok: true });
+    } catch (err) {
+      return jsonRes(
+        { error: err instanceof Error ? err.message : 'Failed to save settings.' },
+        500,
+      );
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // 6. Encrypted BYOK AI Provider Keys (`/api/providers*`)
+  // --------------------------------------------------------------------------
+  if (pathname === '/api/providers' && method === 'GET') {
+    const user = await verifySupabaseRequestUser(request);
+    const systemReady = getSystemProviderReadiness(process.env);
+    if (!user) {
+      return jsonRes({
+        authenticated: false,
+        providers: (['gemini', 'groq', 'cloudflare', 'huggingface'] as AIProviderId[]).map(
+          (provider) => ({
+            provider,
+            hasByokKey: false,
+            isEnabled: true,
+            systemConfigured: systemReady[provider],
+            status: systemReady[provider] ? 'connected' : 'not_configured',
+          }),
+        ),
+      });
+    }
+    try {
+      const providers = await listProviderConfigSummaries(user.userId, systemReady);
+      return jsonRes({ authenticated: true, providers });
+    } catch (err) {
+      return jsonRes(
+        { error: err instanceof Error ? err.message : 'Failed to load providers.' },
+        500,
+      );
+    }
+  }
+
+  if (pathname === '/api/providers' && method === 'PUT') {
+    const user = await verifySupabaseRequestUser(request);
+    if (!user) return jsonRes({ error: 'Sign in required to save BYOK keys.' }, 401);
+    const body = await readJsonBody<{
+      provider?: AIProviderId;
+      apiKey?: string;
+      accountId?: string;
+      isEnabled?: boolean;
+    }>(request);
+
+    if (!body?.provider || !body?.apiKey?.trim()) {
+      return jsonRes({ error: 'Provider and API key are required.' }, 400);
+    }
+    try {
+      const summary = await saveUserByokProviderKey(user.userId, {
+        provider: body.provider,
+        apiKey: body.apiKey.trim(),
+        accountId: body.accountId,
+        isEnabled: body.isEnabled,
+      });
+      return jsonRes({ provider: summary });
+    } catch (err) {
+      return jsonRes(
+        { error: err instanceof Error ? err.message : 'Failed to store BYOK key.' },
+        400,
+      );
+    }
+  }
+
+  if (pathname.startsWith('/api/providers/') && method === 'DELETE') {
+    const user = await verifySupabaseRequestUser(request);
+    if (!user) return jsonRes({ error: 'Authentication required.' }, 401);
+    const provider = pathname.slice('/api/providers/'.length) as AIProviderId;
+    if (!['gemini', 'groq', 'cloudflare', 'huggingface'].includes(provider)) {
+      return jsonRes({ error: 'Unsupported provider.' }, 400);
+    }
+    try {
+      await deleteUserByokProviderKey(user.userId, provider);
+      return jsonRes({ ok: true });
+    } catch (err) {
+      return jsonRes(
+        { error: err instanceof Error ? err.message : 'Failed to delete provider key.' },
+        500,
+      );
+    }
+  }
+
+  if (pathname === '/api/providers/verify' && method === 'POST') {
+    const body = await readJsonBody<{
+      provider?: AIProviderId;
+      apiKey?: string;
+      accountId?: string;
+    }>(request);
+    if (!body?.provider) {
+      return jsonRes({ error: 'Provider is required.' }, 400);
+    }
+
+    let keyToVerify = body.apiKey?.trim() || '';
+    let accountIdToVerify = body.accountId?.trim();
+
+    if (!keyToVerify) {
+      const user = await verifySupabaseRequestUser(request);
+      if (user) {
+        const stored = await getUserDecryptedByokKey(user.userId, body.provider);
+        if (stored) {
+          keyToVerify = stored.apiKey;
+          accountIdToVerify = accountIdToVerify || stored.accountId;
+        }
+      }
+    }
+
+    if (!keyToVerify) {
+      return jsonRes(
+        {
+          valid: false,
+          status: 'not_configured',
+          message: 'Enter an API key or save a BYOK key first to verify.',
+        },
+        200,
+      );
+    }
+
+    const result = await verifyProviderApiKey({
+      provider: body.provider,
+      apiKey: keyToVerify,
+      accountId: accountIdToVerify,
+    });
+    return jsonRes(result);
+  }
+
+  // --------------------------------------------------------------------------
+  // 7. Usage Logs, Feedback & Private Supabase Storage Uploads
+  // --------------------------------------------------------------------------
+  if (pathname === '/api/usage' && method === 'GET') {
+    const user = await verifySupabaseRequestUser(request);
+    if (!user) return jsonRes({ error: 'Authentication required.' }, 401);
+    const summary = await listUserUsageSummary(user.userId);
+    return jsonRes(summary);
+  }
+
+  if (pathname === '/api/feedback' && method === 'POST') {
+    const user = await verifySupabaseRequestUser(request);
+    if (!user) return jsonRes({ error: 'Authentication required.' }, 401);
+    const body = await readJsonBody<{
+      conversationId?: string;
+      messageId?: string;
+      rating?: 'like' | 'dislike';
+      comment?: string;
+    }>(request);
+    if (!body?.messageId || (body.rating !== 'like' && body.rating !== 'dislike')) {
+      return jsonRes({ error: 'messageId and rating (like|dislike) are required.' }, 400);
+    }
+    try {
+      await saveUserMessageFeedback(user.userId, {
+        conversationId: body.conversationId,
+        messageId: body.messageId,
+        rating: body.rating,
+        comment: body.comment,
+      });
+      return jsonRes({ ok: true });
+    } catch (err) {
+      return jsonRes(
+        { error: err instanceof Error ? err.message : 'Failed to save feedback.' },
+        500,
+      );
+    }
+  }
+
+  if (pathname === '/api/storage/upload' && method === 'POST') {
+    const user = await verifySupabaseRequestUser(request);
+    if (!user) {
+      return jsonRes({ error: 'Sign in required to upload files to private Storage.' }, 401);
+    }
+    const body = await readJsonBody<{
+      fileName?: string;
+      mimeType?: string;
+      contentBase64?: string;
+      textContent?: string;
+      conversationId?: string;
+    }>(request);
+
+    if (!body?.fileName) {
+      return jsonRes({ error: 'fileName is required.' }, 400);
+    }
+
+    let bytes: Uint8Array;
+    if (body.contentBase64) {
+      const rawB64 = body.contentBase64.replace(/^data:[^;]+;base64,/, '');
+      bytes = new Uint8Array(Buffer.from(rawB64, 'base64'));
+    } else if (typeof body.textContent === 'string') {
+      bytes = new TextEncoder().encode(body.textContent);
+    } else {
+      return jsonRes({ error: 'contentBase64 or textContent is required.' }, 400);
+    }
+
+    if (bytes.byteLength > 10 * 1024 * 1024) {
+      return jsonRes({ error: 'Attachment exceeds 10 MB limit.' }, 413);
+    }
+
+    try {
+      const uploaded = await uploadUserAttachmentToStorage(user.userId, {
+        fileName: body.fileName,
+        mimeType: body.mimeType || 'application/octet-stream',
+        bytes,
+        conversationId: body.conversationId,
+      });
+      return jsonRes(uploaded, 201);
+    } catch (err) {
+      return jsonRes(
+        { error: err instanceof Error ? err.message : 'Storage upload failed.' },
+        500,
+      );
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // 8. Durable Background Agent Tasks (Supabase + Neon + Inngest)
+  // --------------------------------------------------------------------------
+  if (pathname === '/api/tasks' && method === 'GET') {
+    const user = await verifySupabaseRequestUser(request);
+    if (!user) return jsonRes({ error: 'Authentication required.' }, 401);
+    try {
+      const tasks = await listUserTasks(user.userId);
+      const neonStore = getNeonExecutionStore();
+      const enriched = await Promise.all(
+        tasks.map(async (task) => {
+          const subtasks = await neonStore.listSubtasks(task.id).catch(() => []);
+          return { ...task, subtasks };
+        }),
+      );
+      return jsonRes({ tasks: enriched });
+    } catch (err) {
+      return jsonRes(
+        { error: err instanceof Error ? err.message : 'Failed to list tasks.' },
+        500,
+      );
+    }
+  }
+
+  if (pathname === '/api/tasks' && method === 'POST') {
+    const user = await verifySupabaseRequestUser(request);
+    if (!user) return jsonRes({ error: 'Sign in required to launch background agent tasks.' }, 401);
+    if (!isSupabaseServerConfigured(process.env)) {
+      return jsonRes({ error: 'Supabase is not configured on the server.' }, 503);
+    }
+
+    const body = await readJsonBody<{
+      prompt?: string;
+      title?: string;
+      model?: string;
+      conversationId?: string;
+      idempotencyKey?: string;
+      githubRepo?: string;
+      githubBranch?: string;
+      installationId?: number;
+      permissionLevel?: GitHubPermissionLevel;
+    }>(request);
+
+    const prompt = body?.prompt?.trim() || '';
+    if (!prompt) {
+      return jsonRes({ error: 'Task prompt is required.' }, 400);
+    }
+
+    const { model, provider } = resolveModelAndProvider(body?.model);
+    const idempotencyKey =
+      body?.idempotencyKey?.trim() ||
+      `task-${user.userId.slice(0, 8)}-${crypto.randomUUID()}`;
+    const title = body?.title?.trim() || prompt.slice(0, 60);
+    const permissionLevel: GitHubPermissionLevel = body?.permissionLevel || 'read-only';
+
+    try {
+      const { task, deduplicated } = await createOrGetIdempotentUserTask({
+        userId: user.userId,
+        conversationId: body?.conversationId,
+        title,
+        prompt,
+        provider,
+        model,
+        idempotencyKey,
+        githubRepo: body?.githubRepo?.trim() || undefined,
+        githubBranch: body?.githubBranch?.trim() || undefined,
+      });
+
+      if (!deduplicated) {
+        const installationId = await resolveUserInstallationId(
+          user.userId,
+          body?.installationId,
+        );
+        const threadId = `thread-${task.id}`;
+
+        try {
+          await inngest.send({
+            name: 'brilina/task.requested',
+            data: {
+              taskId: task.id,
+              userId: user.userId,
+              threadId,
+              idempotencyKey,
+              prompt,
+              provider,
+              model,
+              githubRepo: body?.githubRepo?.trim() || undefined,
+              githubBranch: body?.githubBranch?.trim() || undefined,
+              installationId,
+              permissionLevel,
+            },
+          });
+        } catch (sendErr) {
+          const msg =
+            sendErr instanceof Error
+              ? sendErr.message
+              : 'Failed dispatching workflow to Inngest.';
+          await updateUserTaskStatus({
+            taskId: task.id,
+            userId: user.userId,
+            status: 'failed',
+            currentStage: 'Inngest dispatch failed',
+            progressPercent: 100,
+            errorMessage: `Inngest workflow server is not connected (${msg}). Configure INNGEST_EVENT_KEY or run Inngest Dev Server.`,
+          });
+          const updated = await getUserTaskById(user.userId, task.id);
+          return jsonRes(
+            {
+              error:
+                'Inngest dispatcher unavailable. Configure INNGEST_EVENT_KEY or start `npx inngest-cli@latest dev` pointing to /api/inngest.',
+              task: updated ?? task,
+            },
+            503,
+          );
+        }
+      }
+
+      return jsonRes({ task, deduplicated }, deduplicated ? 200 : 201);
+    } catch (err) {
+      return jsonRes(
+        { error: err instanceof Error ? err.message : 'Failed creating agent task.' },
+        500,
+      );
+    }
+  }
+
+  if (pathname.startsWith('/api/tasks/') && method === 'GET') {
+    const user = await verifySupabaseRequestUser(request);
+    if (!user) return jsonRes({ error: 'Authentication required.' }, 401);
+    const taskId = pathname.slice('/api/tasks/'.length);
+    const task = await getUserTaskById(user.userId, taskId);
+    if (!task) return jsonRes({ error: 'Task not found.' }, 404);
+    const neonStore = getNeonExecutionStore();
+    const subtasks = await neonStore.listSubtasks(task.id).catch(() => []);
+    return jsonRes({ task: { ...task, subtasks } });
+  }
+
+  if (pathname.match(/^\/api\/tasks\/[^/]+\/approve$/) && method === 'POST') {
+    const user = await verifySupabaseRequestUser(request);
+    if (!user) return jsonRes({ error: 'Authentication required.' }, 401);
+    const taskId = pathname.split('/')[3];
+    const body = await readJsonBody<{ decision?: 'approved' | 'rejected' }>(request);
+    const decision = body?.decision === 'approved' ? 'approved' : 'rejected';
+
+    const task = await getUserTaskById(user.userId, taskId);
+    if (!task) return jsonRes({ error: 'Task not found.' }, 404);
+    if (task.status !== 'waiting_for_approval') {
+      return jsonRes(
+        { error: `Task is currently "${task.status}" and is not awaiting approval.` },
+        409,
+      );
+    }
+
+    try {
+      await inngest.send({
+        name: 'brilina/task.approval',
+        data: {
+          taskId,
+          userId: user.userId,
+          decision,
+          decidedAt: new Date().toISOString(),
+        },
+      });
+      await updateUserTaskStatus({
+        taskId,
+        userId: user.userId,
+        status: decision === 'approved' ? 'verifying' : 'cancelled',
+        currentStage:
+          decision === 'approved'
+            ? 'Approval granted — resuming LangGraph write'
+            : 'Rejected by user',
+        progressPercent: decision === 'approved' ? 85 : 100,
+        approvalRequired: false,
+        approvalDecision: decision,
+      });
+      return jsonRes({ ok: true, decision });
+    } catch (err) {
+      return jsonRes(
+        {
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Failed dispatching approval signal to Inngest.',
+        },
+        503,
+      );
+    }
+  }
+
+  if (pathname.match(/^\/api\/tasks\/[^/]+\/cancel$/) && method === 'POST') {
+    const user = await verifySupabaseRequestUser(request);
+    if (!user) return jsonRes({ error: 'Authentication required.' }, 401);
+    const taskId = pathname.split('/')[3];
+    const task = await getUserTaskById(user.userId, taskId);
+    if (!task) return jsonRes({ error: 'Task not found.' }, 404);
+
+    try {
+      await inngest.send({
+        name: 'brilina/task.cancelled',
+        data: {
+          taskId,
+          userId: user.userId,
+          cancelledAt: new Date().toISOString(),
+        },
+      });
+    } catch {
+      // Still mark local Supabase task cancelled cleanly if dispatcher unreachable
+    }
+    await updateUserTaskStatus({
+      taskId,
+      userId: user.userId,
+      status: 'cancelled',
+      currentStage: 'Cancelled by user',
+      progressPercent: 100,
+      approvalRequired: false,
+    });
+    return jsonRes({ ok: true });
+  }
+
+  // --------------------------------------------------------------------------
+  // 9. GitHub App Routes (Installations, Repos, Branches, Tree, File)
+  // --------------------------------------------------------------------------
+  if (pathname === '/api/github/app/status' && method === 'GET') {
+    return jsonRes(getGitHubAppStatus(process.env));
+  }
+
+  if (pathname === '/api/github/app/installations' && method === 'GET') {
+    const user = await verifySupabaseRequestUser(request);
+    if (!user) return jsonRes({ error: 'Authentication required.' }, 401);
+    const installations = await listUserGitHubInstallations(user.userId);
+    return jsonRes({ installations });
+  }
+
+  if (pathname === '/api/github/app/installations' && method === 'POST') {
+    const user = await verifySupabaseRequestUser(request);
+    if (!user) return jsonRes({ error: 'Authentication required.' }, 401);
+    const body = await readJsonBody<{
+      installationId?: number;
+      selectedRepo?: string;
+      defaultBranch?: string;
+      permissionLevel?: GitHubPermissionLevel;
+    }>(request);
+
+    const installationId = Number(body?.installationId);
+    if (!Number.isInteger(installationId) || installationId <= 0) {
+      return jsonRes({ error: 'Numeric GitHub App installationId is required.' }, 400);
+    }
+
+    try {
+      const meta = await listInstallationMetadata(installationId);
+      const record = await upsertGitHubInstallation(user.userId, {
+        installationId,
+        accountLogin: meta.accountLogin,
+        accountType: meta.accountType,
+        selectedRepo: body?.selectedRepo,
+        defaultBranch: validateSafeBranch(body?.defaultBranch),
+        permissionLevel: body?.permissionLevel || 'read-only',
+      });
+      return jsonRes({ installation: record });
+    } catch (err) {
+      return jsonRes(
+        { error: err instanceof Error ? err.message : 'Failed saving GitHub App installation.' },
+        400,
+      );
+    }
+  }
+
+  if (pathname === '/api/github/repos' && method === 'GET') {
+    const user = await verifySupabaseRequestUser(request);
+    if (!user) return jsonRes({ error: 'Authentication required.' }, 401);
+    const reqInstall = Number(url.searchParams.get('installationId'));
+    const installationId = await resolveUserInstallationId(
+      user.userId,
+      Number.isInteger(reqInstall) && reqInstall > 0 ? reqInstall : undefined,
+    );
+    if (!installationId) {
+      return jsonRes(
+        { error: 'Link a GitHub App installation ID first.', repositories: [] },
+        400,
+      );
+    }
+    try {
+      const repositories = await listInstallationRepositories(installationId);
+      return jsonRes({ installationId, repositories });
+    } catch (err) {
+      return jsonRes(
+        { error: err instanceof Error ? err.message : 'Failed fetching repositories.' },
+        400,
+      );
+    }
+  }
+
+  if (pathname === '/api/github/branches' && method === 'GET') {
+    const repo = url.searchParams.get('repo') || '';
+    const user = await verifySupabaseRequestUser(request);
+    const reqInstall = Number(url.searchParams.get('installationId'));
+    const installationId = await resolveUserInstallationId(
+      user?.userId,
+      Number.isInteger(reqInstall) && reqInstall > 0 ? reqInstall : undefined,
+    );
+    try {
+      const branches = await listRepositoryBranches({ repo, installationId });
+      return jsonRes({ repo, branches });
+    } catch (err) {
+      return jsonRes(
+        { error: err instanceof Error ? err.message : 'Failed listing branches.' },
+        400,
+      );
+    }
+  }
+
+  if (pathname === '/api/github/tree' && method === 'GET') {
+    const repo = url.searchParams.get('repo') || '';
+    const branch = url.searchParams.get('branch') || undefined;
+    const user = await verifySupabaseRequestUser(request);
+    const reqInstall = Number(url.searchParams.get('installationId'));
+    const installationId = await resolveUserInstallationId(
+      user?.userId,
+      Number.isInteger(reqInstall) && reqInstall > 0 ? reqInstall : undefined,
+    );
+    try {
+      const result = await getRepositoryTree({ repo, branch, installationId });
+      return jsonRes(result);
+    } catch (err) {
+      return jsonRes(
+        { error: err instanceof Error ? err.message : 'GitHub tree request failed.' },
+        400,
+      );
+    }
+  }
+
+  if (pathname === '/api/github/file' && method === 'POST') {
+    const body = await readJsonBody<{
+      repo?: string;
+      path?: string;
+      branch?: string;
+      installationId?: number;
+    }>(request);
+    const user = await verifySupabaseRequestUser(request);
+    const installationId = await resolveUserInstallationId(
+      user?.userId,
+      body?.installationId,
+    );
+    try {
+      const file = await getRepositoryFile({
+        repo: body?.repo || '',
+        path: body?.path || '',
+        branch: body?.branch,
+        installationId,
+      });
+      return jsonRes(file);
+    } catch (err) {
+      return jsonRes(
+        { error: err instanceof Error ? err.message : 'Failed loading GitHub file.' },
+        400,
+      );
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // 10. Neural TTS & Embeddings & Knowledge Vector RAG
+  // --------------------------------------------------------------------------
+  if (pathname === '/api/tts' && method === 'POST') {
+    const user = await verifySupabaseRequestUser(request);
+    const byok = user ? await getUserDecryptedByokKey(user.userId, 'gemini') : null;
+    let creds;
+    try {
+      creds = resolveProviderCredentials({ provider: 'gemini', byok });
+    } catch (err) {
+      return jsonRes(
+        { error: err instanceof Error ? err.message : 'GEMINI_API_KEY missing.' },
+        503,
+      );
+    }
+
+    const body = await readJsonBody<{ text?: string; voiceName?: string }>(request);
+    const cleanText = body?.text?.trim().slice(0, 2500) || '';
+    if (!cleanText) return jsonRes({ error: 'Text is required.' }, 400);
+
+    const allowedVoices = new Set(['Puck', 'Charon', 'Kore', 'Fenrir', 'Zephyr']);
+    const voiceName =
+      body?.voiceName && allowedVoices.has(body.voiceName) ? body.voiceName : 'Kore';
+
+    try {
+      const ttsAi = createServerGeminiClient(creds.apiKey, 'v1beta');
+      const response = await ttsAi.models.generateContent({
+        model: 'gemini-3.8-flash-lite-tts',
+        contents: [{ role: 'user', parts: [{ text: cleanText }] }],
+        config: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: { prebuiltVoiceConfig: { voiceName } },
+          },
+        },
+      });
+      const part = response.candidates?.[0]?.content?.parts?.[0];
+      const base64Audio = part?.inlineData?.data;
+      const mimeType = part?.inlineData?.mimeType || 'audio/wav';
+      if (!base64Audio) {
+        return jsonRes({ error: 'Gemini TTS returned no audio data.' }, 502);
+      }
+      return jsonRes({ audioBase64: base64Audio, mimeType });
+    } catch (err) {
+      return jsonRes({ error: formatGeminiError(err) }, 500);
+    }
+  }
+
+  if (pathname === '/api/embeddings' && method === 'POST') {
+    const user = await verifySupabaseRequestUser(request);
+    const rate = embedRateLimiter.check(user?.userId || 'anon');
+    if (!rate.allowed) {
+      return jsonRes(
+        { error: `Rate limit exceeded. Retry in ${rate.retryAfterSeconds}s.` },
+        429,
+        { 'Retry-After': String(rate.retryAfterSeconds) },
+      );
+    }
+
+    const byok = user ? await getUserDecryptedByokKey(user.userId, 'gemini') : null;
+    let creds;
+    try {
+      creds = resolveProviderCredentials({ provider: 'gemini', byok });
+    } catch (err) {
+      return jsonRes(
+        { error: err instanceof Error ? err.message : 'GEMINI_API_KEY missing.' },
+        503,
+      );
+    }
+
+    const body = await readJsonBody<{ text?: string; texts?: string[] }>(request);
+    const inputs = Array.isArray(body?.texts)
+      ? body.texts
+      : body?.text
+        ? [body.text]
+        : [];
+    if (inputs.length === 0) {
+      return jsonRes({ error: 'Provide text or texts array.' }, 400);
+    }
+
+    try {
+      const ai = createServerGeminiClient(creds.apiKey);
+      const embeddings = await generateGeminiEmbeddings(ai, inputs);
+      return jsonRes({ model: 'gemini-embedding-2', dimensions: 768, embeddings });
+    } catch (err) {
+      return jsonRes({ error: formatGeminiError(err) }, 500);
+    }
+  }
+
+  if (pathname === '/api/knowledge/index' && method === 'POST') {
+    const user = await verifySupabaseRequestUser(request);
+    const rate = embedRateLimiter.check(user?.userId || 'anon');
+    if (!rate.allowed) {
+      return jsonRes(
+        { error: `Rate limit exceeded. Retry in ${rate.retryAfterSeconds}s.` },
+        429,
+        { 'Retry-After': String(rate.retryAfterSeconds) },
+      );
+    }
+
+    const byok = user ? await getUserDecryptedByokKey(user.userId, 'gemini') : null;
+    let creds;
+    try {
+      creds = resolveProviderCredentials({ provider: 'gemini', byok });
+    } catch (err) {
+      return jsonRes(
+        { error: err instanceof Error ? err.message : 'GEMINI_API_KEY missing.' },
+        503,
+      );
+    }
+
+    const body = await readJsonBody<{
+      docId?: string;
+      title?: string;
+      source?: KnowledgeChunk['source'];
+      content?: string;
+    }>(request);
+    if (!body?.content?.trim()) {
+      return jsonRes({ error: 'Document content is required.' }, 400);
+    }
+
+    try {
+      const pieces = chunkText(body.content);
+      const docId = body.docId || crypto.randomUUID();
+      const title = body.title?.trim() || 'Untitled Document';
+      const source = body.source || 'note';
+      const ai = createServerGeminiClient(creds.apiKey);
+      const embeddings = await generateGeminiEmbeddings(ai, pieces);
+
+      const chunks: KnowledgeChunk[] = pieces.map((piece, idx) => ({
+        id: crypto.randomUUID(),
+        docId,
+        title,
+        source,
+        chunkIndex: idx,
+        content: piece,
+        embedding: embeddings[idx] ?? [],
+        createdAt: Date.now(),
+      }));
+
+      let providerLabel = 'local';
+      if (user && isSupabaseServerConfigured(process.env)) {
+        await upsertUserKnowledgeChunks(user.userId, chunks);
+        providerLabel = 'supabase';
+      } else {
+        await localFallbackVectorStore.upsertChunks(chunks, user?.userId || 'anonymous');
+        providerLabel = localFallbackVectorStore.provider;
+      }
+
+      return jsonRes({ provider: providerLabel, docId, chunks });
+    } catch (err) {
+      return jsonRes({ error: formatGeminiError(err) }, 500);
+    }
+  }
+
+  if (pathname === '/api/knowledge/search' && method === 'POST') {
+    const user = await verifySupabaseRequestUser(request);
+    const byok = user ? await getUserDecryptedByokKey(user.userId, 'gemini') : null;
+    let creds;
+    try {
+      creds = resolveProviderCredentials({ provider: 'gemini', byok });
+    } catch (err) {
+      return jsonRes(
+        { error: err instanceof Error ? err.message : 'GEMINI_API_KEY missing.' },
+        503,
+      );
+    }
+
+    const body = await readJsonBody<{
+      query?: string;
+      topK?: number;
+      minScore?: number;
+    }>(request);
+    if (!body?.query?.trim()) {
+      return jsonRes({ error: 'Search query is required.' }, 400);
+    }
+
+    try {
+      const ai = createServerGeminiClient(creds.apiKey);
+      const [queryEmbedding] = await generateGeminiEmbeddings(ai, [
+        body.query.trim(),
+      ]);
+
+      let matches;
+      let providerLabel = 'local';
+      if (user && isSupabaseServerConfigured(process.env)) {
+        matches = await queryUserKnowledgeChunks(
+          user.userId,
+          queryEmbedding,
+          body.topK ?? 4,
+          body.minScore ?? 0.25,
+        );
+        providerLabel = 'supabase';
+      } else {
+        matches = await localFallbackVectorStore.querySimilar(
+          queryEmbedding,
+          body.topK ?? 4,
+          body.minScore ?? 0.25,
+          user?.userId || 'anonymous',
+        );
+        providerLabel = localFallbackVectorStore.provider;
+      }
+
+      return jsonRes({ provider: providerLabel, queryEmbedding, matches });
+    } catch (err) {
+      return jsonRes({ error: formatGeminiError(err) }, 500);
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // 11. Multi-Provider Streaming Chat Endpoint (`/api/chat/stream`)
+  // --------------------------------------------------------------------------
+  if (pathname === '/api/chat/stream' && method === 'POST') {
+    const user = await verifySupabaseRequestUser(request);
+    const rate = chatRateLimiter.check(user?.userId || 'anon');
+    if (!rate.allowed) {
+      return jsonRes(
+        { error: `Rate limit reached. Please retry in ${rate.retryAfterSeconds}s.` },
+        429,
+        { 'Retry-After': String(rate.retryAfterSeconds) },
+      );
+    }
+
+    const body = await readJsonBody<{
+      model?: string;
+      systemInstruction?: string;
+      showReasoning?: boolean;
+      thinkingLevel?: 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH';
+      useGoogleSearch?: boolean;
+      useUrlContext?: boolean;
+      useTools?: boolean;
+      jsonMode?: boolean;
+      ragContextBlock?: string;
+      githubConfig?: {
+        repo?: string;
+        branch?: string;
+        accessMode?: GitHubPermissionLevel;
+      };
+      messages?: UnifiedChatMessage[];
+    }>(request);
+
+    const messages = Array.isArray(body?.messages) ? body.messages : [];
+    if (messages.length === 0) {
+      return jsonRes({ error: 'Messages array is required.' }, 400);
+    }
+
+    const { model, provider } = resolveModelAndProvider(body?.model);
+    const byok = user ? await getUserDecryptedByokKey(user.userId, provider) : null;
+
+    let credentials;
+    try {
+      credentials = resolveProviderCredentials({ provider, byok });
+    } catch (err) {
+      if (err instanceof ProviderConfigurationError) {
+        return jsonRes({ error: err.message, provider: err.provider }, 503);
+      }
+      return jsonRes(
+        { error: err instanceof Error ? err.message : 'Provider not configured.' },
+        503,
+      );
+    }
+
+    const githubSummaryBlock = body?.githubConfig?.repo
+      ? `[Connected GitHub Repository Context]\nRepository: ${body.githubConfig.repo} (branch: ${body.githubConfig.branch || 'main'})\nPermission Mode: ${body.githubConfig.accessMode || 'read-only'}`
+      : undefined;
+    const systemInstruction =
+      body?.systemInstruction?.trim() || DEFAULT_SYSTEM_INSTRUCTION;
+
+    const persistUsage = (usage: TokenUsage) => {
+      if (user && isSupabaseServerConfigured(process.env)) {
+        void recordUserUsage(user.userId, {
+          provider,
+          model,
+          promptTokens: usage.promptTokens,
+          outputTokens: usage.outputTokens,
+        }).catch(() => {});
+      }
+    };
+
+    const encoder = new TextEncoder();
+    const encodeSse = (payload: Record<string, unknown>) =>
+      encoder.encode(`data: ${JSON.stringify(payload)}\n\n`);
+
+    // OpenAI-compatible providers (Groq, Cloudflare Workers AI REST, Hugging Face)
+    if (provider !== 'gemini') {
+      const { endpoint, headers, payload } = buildOpenAICompatibleUpstreamRequest(
+        {
+          model,
+          provider,
+          credentials,
+          systemInstruction,
+          messages,
+          jsonMode: body?.jsonMode,
+          ragContextBlock: body?.ragContextBlock,
+          githubSummaryBlock,
+        },
+        true,
+      );
+
+      let upstream: Response;
+      try {
+        upstream = await fetch(endpoint, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(payload),
+          signal: request.signal,
+        });
+      } catch (err) {
+        return jsonRes(
+          { error: err instanceof Error ? err.message : `${provider} network failure.` },
+          502,
+        );
+      }
+
+      if (!upstream.ok || !upstream.body) {
+        const errText = await upstream.text().catch(() => '');
+        return jsonRes(
+          {
+            error: `${provider} upstream error (${upstream.status}): ${errText.slice(0, 200)}`,
+          },
+          upstream.status || 502,
+        );
+      }
+
+      const upstreamReader = upstream.body.getReader();
+      const decoder = new TextDecoder();
+      let lineBuf = '';
+      let inThink = false;
+
+      const sseStream = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          try {
+            const { value, done } = await upstreamReader.read();
+            if (done) {
+              controller.enqueue(encodeSse({ type: 'done' }));
+              controller.close();
+              return;
+            }
+            lineBuf += decoder.decode(value, { stream: true });
+            const lines = lineBuf.split('\n');
+            lineBuf = lines.pop() ?? '';
+
+            for (const line of lines) {
+              if (!line.startsWith('data:')) continue;
+              const raw = line.slice(5).trim();
+              if (!raw || raw === '[DONE]') continue;
+              try {
+                const parsed = JSON.parse(raw) as {
+                  response?: string;
+                  choices?: Array<{
+                    delta?: { content?: string; reasoning_content?: string };
+                  }>;
+                  usage?: {
+                    prompt_tokens?: number;
+                    completion_tokens?: number;
+                    total_tokens?: number;
+                  };
+                };
+
+                if (parsed.usage) {
+                  const pt = parsed.usage.prompt_tokens ?? 0;
+                  const ot = parsed.usage.completion_tokens ?? 0;
+                  const usage: TokenUsage = {
+                    promptTokens: pt,
+                    outputTokens: ot,
+                    totalTokens: parsed.usage.total_tokens ?? pt + ot,
+                  };
+                  controller.enqueue(encodeSse({ type: 'usage', usage }));
+                  persistUsage(usage);
+                }
+
+                const delta = parsed.choices?.[0]?.delta;
+                if (delta?.reasoning_content && body?.showReasoning !== false) {
+                  controller.enqueue(
+                    encodeSse({ type: 'thought', text: delta.reasoning_content }),
+                  );
+                }
+
+                const chunkText = delta?.content ?? parsed.response ?? '';
+                if (!chunkText) continue;
+
+                if (chunkText.includes('<think>')) {
+                  inThink = true;
+                  const cleaned = chunkText.replace(/<think>/g, '');
+                  if (cleaned && body?.showReasoning !== false) {
+                    controller.enqueue(encodeSse({ type: 'thought', text: cleaned }));
+                  }
+                } else if (chunkText.includes('</think>')) {
+                  inThink = false;
+                  const cleaned = chunkText.replace(/<\/think>/g, '');
+                  if (cleaned) {
+                    controller.enqueue(encodeSse({ type: 'token', text: cleaned }));
+                  }
+                } else if (inThink) {
+                  if (body?.showReasoning !== false) {
+                    controller.enqueue(encodeSse({ type: 'thought', text: chunkText }));
+                  }
+                } else {
+                  controller.enqueue(encodeSse({ type: 'token', text: chunkText }));
+                }
+              } catch {
+                // Skip partial SSE frame
+              }
+            }
+          } catch (err) {
+            controller.enqueue(
+              encodeSse({
+                type: 'error',
+                error: err instanceof Error ? err.message : `${provider} stream error.`,
+              }),
+            );
+            controller.close();
+          }
+        },
+        cancel() {
+          void upstreamReader.cancel();
+        },
+      });
+
+      return new Response(sseStream, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          ...corsHeaders(),
+        },
+      });
+    }
+
+    // Google Gemini streaming via official @google/genai SDK
+    const ai = createServerGeminiClient(credentials.apiKey);
+    const contents = buildGeminiContents(
+      messages,
+      body?.ragContextBlock,
+      githubSummaryBlock,
+    );
+    const tools: Array<Record<string, unknown>> = [];
+    if (body?.useGoogleSearch) tools.push({ googleSearch: {} });
+    if (body?.useUrlContext) tools.push({ urlContext: {} });
+    if (body?.useTools && !body?.useGoogleSearch && !body?.useUrlContext) {
+      tools.push({ functionDeclarations: AGENT_FUNCTION_DECLARATIONS });
+    }
+
+    const sseStream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        const send = (payload: Record<string, unknown>) =>
+          controller.enqueue(encodeSse(payload));
+
+        try {
+          const thinkingLevel = mapThinkingLevel(body?.thinkingLevel);
+          const sendThinkingConfig = model !== 'gemini-3.1-flash-lite';
+          const collectedSources = new Map<string, string | undefined>();
+          const currentContents = [...contents];
+          let rounds = 0;
+
+          while (rounds < 3) {
+            rounds += 1;
+            const stream = await ai.models.generateContentStream({
+              model: model as AIModelId,
+              contents: currentContents,
+              config: {
+                systemInstruction,
+                ...(sendThinkingConfig
+                  ? {
+                      thinkingConfig: {
+                        thinkingLevel,
+                        includeThoughts: body?.showReasoning !== false,
+                      },
+                    }
+                  : {}),
+                ...(tools.length > 0 ? { tools } : {}),
+                ...(body?.jsonMode
+                  ? { responseMimeType: 'application/json' }
+                  : {}),
+              },
+            });
+
+            const pendingCalls: Array<{
+              name: string;
+              args?: Record<string, unknown>;
+            }> = [];
+            let lastUsage: TokenUsage | null = null;
+
+            for await (const chunk of stream) {
+              if (request.signal.aborted) {
+                controller.close();
+                return;
+              }
+
+              const usageMeta = chunk.usageMetadata;
+              if (usageMeta) {
+                lastUsage = {
+                  promptTokens: usageMeta.promptTokenCount ?? 0,
+                  outputTokens: usageMeta.candidatesTokenCount ?? 0,
+                  totalTokens: usageMeta.totalTokenCount ?? 0,
+                };
+              }
+
+              if (Array.isArray(chunk.functionCalls) && chunk.functionCalls.length > 0) {
+                for (const fc of chunk.functionCalls) {
+                  if (fc.name) {
+                    pendingCalls.push({
+                      name: fc.name,
+                      args: fc.args as Record<string, unknown> | undefined,
+                    });
+                  }
+                }
+              }
+
+              const candidates = chunk.candidates;
+              if (candidates && candidates.length > 0) {
+                const candidate = candidates[0];
+                const gChunks = candidate.groundingMetadata?.groundingChunks;
+                if (Array.isArray(gChunks)) {
+                  for (const gc of gChunks) {
+                    if (gc.web?.uri && !collectedSources.has(gc.web.uri)) {
+                      collectedSources.set(gc.web.uri, gc.web.title);
+                    }
+                  }
+                }
+
+                const parts = candidate.content?.parts ?? [];
+                for (const part of parts) {
+                  if (part.thought && part.text && body?.showReasoning !== false) {
+                    send({ type: 'thought', text: part.text });
+                  } else if (part.text && !part.thought) {
+                    send({ type: 'token', text: part.text });
+                  }
+                }
+              }
+            }
+
+            if (pendingCalls.length === 0) {
+              if (lastUsage) {
+                send({ type: 'usage', usage: lastUsage });
+                persistUsage(lastUsage);
+              }
+              break;
+            }
+
+            const modelParts = pendingCalls.map((fc) => ({
+              functionCall: { name: fc.name, args: fc.args ?? {} },
+            }));
+            const responseParts = [];
+
+            for (const fc of pendingCalls) {
+              let resultPayload: Record<string, unknown> = {};
+              let summary = '';
+
+              if (fc.name === 'get_utc_timestamp') {
+                const iso = new Date().toISOString();
+                resultPayload = { iso };
+                summary = `UTC Timestamp: ${iso}`;
+              } else if (fc.name === 'evaluate_math') {
+                const expr = String(fc.args?.expression || '');
+                try {
+                  const value = evaluateSafeArithmetic(expr);
+                  resultPayload = { expression: expr, value };
+                  summary = `${expr} = ${value}`;
+                } catch (mathErr) {
+                  const errMsg =
+                    mathErr instanceof Error ? mathErr.message : 'Invalid math';
+                  resultPayload = { error: errMsg };
+                  summary = `Error: ${errMsg}`;
+                }
+              } else if (fc.name === 'search_knowledge_base') {
+                const q = String(fc.args?.query || '').trim();
+                try {
+                  const [qEmb] = await generateGeminiEmbeddings(ai, [q]);
+                  const hits =
+                    user && isSupabaseServerConfigured(process.env)
+                      ? await queryUserKnowledgeChunks(user.userId, qEmb, 3, 0.2)
+                      : await localFallbackVectorStore.querySimilar(
+                          qEmb,
+                          3,
+                          0.2,
+                          user?.userId || 'anonymous',
+                        );
+                  resultPayload = {
+                    matches: hits.map((m) => ({
+                      title: m.title,
+                      snippet: m.content.slice(0, 500),
+                      score: m.similarity,
+                    })),
+                  };
+                  summary = `Vector search returned ${hits.length} chunk(s) for "${q}"`;
+                } catch (ragErr) {
+                  resultPayload = {
+                    error:
+                      ragErr instanceof Error ? ragErr.message : 'Search failed',
+                  };
+                  summary = `Knowledge search failed`;
+                }
+              } else if (fc.name === 'inspect_github_file') {
+                const targetRepo = String(
+                  fc.args?.repo || body?.githubConfig?.repo || '',
+                );
+                const targetPath = String(fc.args?.path || '');
+                const targetBranch = String(
+                  fc.args?.branch || body?.githubConfig?.branch || 'main',
+                );
+                try {
+                  const installationId = await resolveUserInstallationId(
+                    user?.userId,
+                  );
+                  const file = await getRepositoryFile({
+                    repo: targetRepo,
+                    path: targetPath,
+                    branch: targetBranch,
+                    installationId,
+                  });
+                  resultPayload = {
+                    repo: targetRepo,
+                    path: file.path,
+                    content: file.content.slice(0, 20000),
+                  };
+                  summary = `Read ${file.path} from ${targetRepo}@${targetBranch}`;
+                } catch (ghErr) {
+                  const msg = ghErr instanceof Error ? ghErr.message : 'GitHub error';
+                  resultPayload = { error: msg };
+                  summary = `GitHub read failed: ${msg}`;
+                }
+              }
+
+              const toolPart: ToolPart = {
+                id: `tool-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                title: `Tool: ${fc.name}`,
+                kind:
+                  fc.name === 'search_knowledge_base'
+                    ? 'vector-rag'
+                    : fc.name === 'inspect_github_file'
+                      ? 'github-repo'
+                      : 'agent-tool',
+                summary,
+              };
+              send({ type: 'tool', tool: toolPart });
+
+              responseParts.push({
+                functionResponse: {
+                  name: fc.name,
+                  response: resultPayload,
+                },
+              });
+            }
+
+            currentContents.push(
+              { role: 'model', parts: modelParts },
+              { role: 'user', parts: responseParts },
+            );
+          }
+
+          if (collectedSources.size > 0) {
+            const sources = Array.from(collectedSources.entries()).map(
+              ([uri, title]) => ({ uri, title }),
+            );
+            send({ type: 'sources', sources });
+          }
+
+          send({ type: 'done' });
+          controller.close();
+        } catch (err) {
+          send({ type: 'error', error: formatGeminiError(err) });
+          controller.close();
+        }
+      },
+    });
+
+    return new Response(sseStream, {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        ...corsHeaders(),
+      },
+    });
+  }
+
+  return jsonRes({ error: 'Not found' }, 404);
+}
