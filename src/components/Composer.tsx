@@ -36,14 +36,6 @@ interface SpeechRecognitionLike {
   stop: () => void;
 }
 
-export interface ComposerToolOptions {
-  useGoogleSearch: boolean;
-  useUrlContext: boolean;
-  useTools: boolean;
-  useVectorRag: boolean;
-  jsonMode: boolean;
-}
-
 interface ComposerProps {
   isStreaming: boolean;
   authToken?: string | null;
