@@ -74,7 +74,6 @@ import {
 } from './lib/gemini';
 import {
   getSupabaseBrowserClient,
-  isSupabaseBrowserConfigured,
   mapSupabaseSessionToUser,
   signOutSupabase,
 } from './lib/supabase/client';
@@ -1215,7 +1214,7 @@ export default function App() {
                       htmlFor="settings-thinking-level"
                       className="block text-xs font-medium text-zinc-300"
                     >
-                      Thinking Depth (Gemini 4)
+                      Thinking depth (Gemini)
                     </label>
                     <select
                       id="settings-thinking-level"
@@ -1242,7 +1241,7 @@ export default function App() {
                       htmlFor="settings-system-instruction"
                       className="block text-xs font-medium text-zinc-300"
                     >
-                      System Instruction
+                      Custom instructions
                     </label>
                     <button
                       type="button"
@@ -1349,10 +1348,10 @@ export default function App() {
               <div className="rounded-xl border border-zinc-800 bg-[#0b0b0b] p-4">
                 <p className="text-sm font-medium text-white">Project knowledge</p>
                 <p className="mt-1 text-xs text-zinc-400">
-                  Manage documents used to provide relevant context in conversations. Technical indexing and vector search remain internal.
+                  Brilina can find relevant information from these documents automatically when answering your questions.
                 </p>
                 <div className="mt-3 flex items-center justify-between gap-3">
-                  <span className="text-xs text-zinc-500">{knowledgeDocCount} indexed documents</span>
+                  <span className="text-xs text-zinc-500">{knowledgeDocCount} saved documents</span>
                   <Button type="button" size="sm" onClick={() => { setSettingsOpen(false); setKnowledgeOpen(true); }}>
                     Manage documents
                   </Button>
@@ -1366,7 +1365,7 @@ export default function App() {
                   <div>
                     <p className="text-sm font-medium text-white flex items-center gap-1.5">
                       <ShieldCheck className="h-4 w-4 text-emerald-400" />
-                      <span>Supabase Cloud Account</span>
+                      <span>Your account</span>
                     </p>
                     <p className="mt-1 text-xs text-zinc-400">
                       {authUser
@@ -1376,12 +1375,6 @@ export default function App() {
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800 pt-3 text-xs text-zinc-500">
-                  <span>
-                    Supabase client configured:{' '}
-                    <code className="font-mono text-zinc-300">
-                      {isSupabaseBrowserConfigured() ? 'Yes' : 'No'}
-                    </code>
-                  </span>
                   <div className="flex gap-2">
                     {authUser && (
                       <Button
