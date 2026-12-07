@@ -1,0 +1,6 @@
+{
+  "name": "Pray Sphere AI",
+  "description": "Dark-mode AI chat workspace powered by Gemini with streaming responses, markdown tables, syntax-highlighted code blocks, voice dictation, and local history.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
