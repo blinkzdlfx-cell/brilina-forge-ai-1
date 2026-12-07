@@ -117,6 +117,12 @@ export function GitHubSettingsSection({
           accessMode: list[0].permissionLevel,
         });
       }
+      const activeInstallation = list.find((item) => item.installationId === config.installationId) || list[0];
+      if (activeInstallation) {
+        void fetchGitHubInstallRepos(authToken, activeInstallation.installationId)
+          .then(setInstallRepos)
+          .catch((err) => setError(err instanceof Error ? err.message : 'Failed loading GitHub repositories.'));
+      }
     });
   }, [authToken]);
 
