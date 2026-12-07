@@ -8,6 +8,7 @@ import {
   ChevronDown,
   Copy,
   Download,
+  FolderGit2,
   Menu,
   Plug,
   PanelLeftOpen,
@@ -225,6 +226,7 @@ export default function App() {
   });
   const [isStreaming, setIsStreaming] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [connectedAppOpen, setConnectedAppOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<
     'general' | 'memory' | 'connected' | 'knowledge' | 'account'
   >('general');
@@ -419,6 +421,7 @@ export default function App() {
     tab: 'general' | 'memory' | 'connected' | 'knowledge' | 'account' = 'general',
   ) => {
     setSettingsTab(tab);
+    if (tab === 'connected') setConnectedAppOpen(false);
     setSettingsOpen(true);
   };
 
@@ -1321,26 +1324,50 @@ export default function App() {
 
             {settingsTab === 'connected' && (
               <section className="space-y-3">
-                <div className="rounded-xl border border-zinc-800 bg-[#0b0b0b] p-4">
-                  <p className="text-sm font-medium text-white">Connected apps</p>
-                  <p className="mt-1 text-xs text-zinc-400">
-                    Manage services that Brilina Forge can access. GitHub is the first supported connection.
-                  </p>
-                </div>
-                <GitHubSettingsSection
-                  config={settings.github}
-                  githubAppStatus={health.githubApp}
-                  authToken={authToken}
-                  onUpdateConfig={(next) =>
-                    setSettings((prev) => ({ ...prev, github: next }))
-                  }
-                  onAttachFile={(att) =>
-                    setComposerAttachments((prev) => [...prev, att])
-                  }
-                  onIndexChunks={(newChunks) =>
-                    setKnowledgeChunks((prev) => [...prev, ...newChunks])
-                  }
-                />
+                {!connectedAppOpen ? (
+                  <>
+                    <p className="text-xs text-zinc-400">
+                      Connect external services to give Brilina access to the resources you authorize.
+                    </p>
+                    <div className="flex items-center gap-3 rounded-xl border border-zinc-800 bg-[#0b0b0b] p-4">
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-zinc-800 bg-black">
+                        <FolderGit2 className="h-5 w-5 text-zinc-200" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-medium text-white">GitHub</p>
+                        <p className="mt-0.5 text-xs text-zinc-400">
+                          {settings.github.appInstalled && settings.github.installationId
+                            ? `Connected to @${settings.github.accountLogin || 'GitHub account'}`
+                            : 'Connect repositories and manage account access'}
+                        </p>
+                      </div>
+                      <Button type="button" size="sm" variant="outline" onClick={() => setConnectedAppOpen(true)}>
+                        Manage
+                      </Button>
+                    </div>
+                    <p className="text-xs text-zinc-500">Additional connected services can be added here as they become available.</p>
+                  </>
+                ) : (
+                  <>
+                    <button type="button" onClick={() => setConnectedAppOpen(false)} className="text-xs text-zinc-400 hover:text-white">
+                      ← All connected apps
+                    </button>
+                    <GitHubSettingsSection
+                      config={settings.github}
+                      githubAppStatus={health.githubApp}
+                      authToken={authToken}
+                      onUpdateConfig={(next) =>
+                        setSettings((prev) => ({ ...prev, github: next }))
+                      }
+                      onAttachFile={(att) =>
+                        setComposerAttachments((prev) => [...prev, att])
+                      }
+                      onIndexChunks={(newChunks) =>
+                        setKnowledgeChunks((prev) => [...prev, ...newChunks])
+                      }
+                    />
+                  </>
+                )}
               </section>
             )}
 
