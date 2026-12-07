@@ -1,16 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
+  Brain,
+  BookOpen,
   Bot,
   Check,
   ChevronDown,
   Copy,
   Download,
-  FolderGit2,
-  KeyRound,
   Menu,
+  Plug,
   PanelLeftOpen,
-  Server,
   Settings as SettingsIcon,
   Share,
   ShieldCheck,
@@ -29,7 +29,7 @@ import { GitHubSettingsSection } from './components/GitHubSettingsSection';
 import { KnowledgeModal } from './components/KnowledgeModal';
 import { MessageList } from './components/MessageList';
 import { ModelChartModal } from './components/ModelChartModal';
-import { ProviderSettingsSection } from './components/ProviderSettingsSection';
+import { MemorySettingsSection } from './components/MemorySettingsSection';
 import { Sidebar } from './components/Sidebar';
 import { Button } from './components/ui/button';
 import {
@@ -64,7 +64,6 @@ import {
   fetchHealthStatus,
   fetchSyncedConversations,
   fetchSyncedSettings,
-  fetchUsageSummary,
   getProviderForModel,
   MODEL_OPTIONS,
   saveSyncedSettings,
@@ -235,7 +234,7 @@ export default function App() {
   const [isStreaming, setIsStreaming] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<
-    'general' | 'providers' | 'github' | 'stack' | 'account'
+    'general' | 'memory' | 'connected' | 'knowledge' | 'account'
   >('general');
   const [shareOpen, setShareOpen] = useState(false);
   const [knowledgeOpen, setKnowledgeOpen] = useState(false);
@@ -246,13 +245,6 @@ export default function App() {
   const [activeArtifact, setActiveArtifact] = useState<ActiveArtifact | null>(
     null,
   );
-  const [usageSummary, setUsageSummary] = useState<{
-    totalRequests: number;
-    totalPromptTokens: number;
-    totalOutputTokens: number;
-    byProvider: Record<string, { requests: number; tokens: number }>;
-  } | null>(null);
-
   const abortControllerRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
@@ -415,7 +407,6 @@ export default function App() {
       } else if (event === 'SIGNED_OUT') {
         setAuthToken(null);
         setAuthUser(null);
-        setUsageSummary(null);
       }
     });
 
@@ -432,15 +423,8 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [settings, authToken]);
 
-  useEffect(() => {
-    if (!settingsOpen || settingsTab !== 'stack' || !authToken) return;
-    void fetchUsageSummary(authToken)
-      .then(setUsageSummary)
-      .catch(() => {});
-  }, [settingsOpen, settingsTab, authToken]);
-
   const handleOpenSettingsTab = (
-    tab: 'general' | 'providers' | 'github' | 'stack' | 'account' = 'general',
+    tab: 'general' | 'memory' | 'connected' | 'knowledge' | 'account' = 'general',
   ) => {
     setSettingsTab(tab);
     setSettingsOpen(true);
@@ -454,7 +438,6 @@ export default function App() {
     void signOutSupabase();
     setAuthToken(null);
     setAuthUser(null);
-    setUsageSummary(null);
   };
 
   const handleNewChat = () => {
@@ -932,17 +915,12 @@ export default function App() {
         isOpen={sidebarOpen}
         userName={settings.userName}
         authUser={authUser}
-        connectedRepo={settings.github.repo}
-        knowledgeDocCount={knowledgeDocCount}
         onCloseMobile={() => setSidebarOpen(false)}
         onToggleCollapse={() => setSidebarOpen((prev) => !prev)}
         onNewChat={handleNewChat}
         onSelectChat={handleSelectChat}
         onRenameChat={handleRenameChat}
         onDeleteChat={handleDeleteChat}
-        onOpenTasks={() => setTasksOpen(true)}
-        onOpenKnowledge={() => setKnowledgeOpen(true)}
-        onOpenModelChart={() => setModelChartOpen(true)}
         onOpenSettings={(tab) => handleOpenSettingsTab(tab)}
         onOpenAuth={() => setAuthOpen(true)}
       />
@@ -1108,17 +1086,10 @@ export default function App() {
 
             <Composer
               isStreaming={isStreaming}
-              activeProvider={activeProvider}
-              githubRepo={settings.github.repo}
               authToken={authToken}
               conversationId={activeConversation.id}
               attachments={composerAttachments}
               onAttachmentsChange={setComposerAttachments}
-              toolOptions={toolOptions}
-              knowledgeCount={knowledgeDocCount}
-              onToggleTool={handleToggleTool}
-              onOpenKnowledge={() => setKnowledgeOpen(true)}
-              onOpenGitHubSettings={() => handleOpenSettingsTab('github')}
               onSend={(text, attachments) => void handleSend(text, attachments)}
               onStop={handleStopStreaming}
             />
@@ -1186,7 +1157,7 @@ export default function App() {
           <DialogHeader>
             <DialogTitle>Brilina Forge AI Settings</DialogTitle>
             <DialogDescription>
-              Manage chat preferences, provider availability, GitHub connection, infrastructure, and your account. Changes save automatically.
+              Manage your preferences, saved memories, connected apps, and account settings. Changes save automatically.
             </DialogDescription>
           </DialogHeader>
 
@@ -1194,9 +1165,9 @@ export default function App() {
           <div className="mt-4 flex flex-nowrap items-center gap-1 overflow-x-auto rounded-xl border border-zinc-800 bg-[#0b0b0b] p-1">
             {[
               { id: 'general' as const, label: 'General', icon: SettingsIcon },
-              { id: 'providers' as const, label: 'AI Providers', icon: KeyRound },
-              { id: 'github' as const, label: 'GitHub App', icon: FolderGit2 },
-              { id: 'stack' as const, label: 'Usage & Stack', icon: Server },
+              { id: 'memory' as const, label: 'Memory', icon: Brain },
+              { id: 'connected' as const, label: 'Connected apps', icon: Plug },
+              { id: 'knowledge' as const, label: 'Knowledge', icon: BookOpen },
               { id: 'account' as const, label: 'Account', icon: UserRound },
             ].map((tab) => {
               const Icon = tab.icon;
@@ -1353,186 +1324,44 @@ export default function App() {
               </div>
             )}
 
-            {settingsTab === 'providers' && (
-              <ProviderSettingsSection providers={health.providers} />
+            {settingsTab === 'memory' && <MemorySettingsSection />}
+
+            {settingsTab === 'connected' && (
+              <section className="space-y-3">
+                <div className="rounded-xl border border-zinc-800 bg-[#0b0b0b] p-4">
+                  <p className="text-sm font-medium text-white">Connected apps</p>
+                  <p className="mt-1 text-xs text-zinc-400">
+                    Manage services that Brilina Forge can access. GitHub is the first supported connection.
+                  </p>
+                </div>
+                <GitHubSettingsSection
+                  config={settings.github}
+                  githubAppStatus={health.githubApp}
+                  authToken={authToken}
+                  onUpdateConfig={(next) =>
+                    setSettings((prev) => ({ ...prev, github: next }))
+                  }
+                  onAttachFile={(att) =>
+                    setComposerAttachments((prev) => [...prev, att])
+                  }
+                  onIndexChunks={(newChunks) =>
+                    setKnowledgeChunks((prev) => [...prev, ...newChunks])
+                  }
+                />
+              </section>
             )}
 
-            {settingsTab === 'github' && (
-              <GitHubSettingsSection
-                config={settings.github}
-                githubAppStatus={health.githubApp}
-                authToken={authToken}
-                onUpdateConfig={(next) =>
-                  setSettings((prev) => ({ ...prev, github: next }))
-                }
-                onAttachFile={(att) =>
-                  setComposerAttachments((prev) => [...prev, att])
-                }
-                onIndexChunks={(newChunks) =>
-                  setKnowledgeChunks((prev) => [...prev, ...newChunks])
-                }
-              />
-            )}
-
-            {settingsTab === 'stack' && (
-              <div className="space-y-3">
-                <div className="rounded-xl border border-zinc-800 bg-[#0b0b0b] p-4 space-y-2.5">
-                  <p className="text-sm font-medium text-white">
-                    System Infrastructure &amp; Orchestration Readiness
-                  </p>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-xs">
-                    {[
-                      {
-                        label: 'Supabase Auth, DB & Realtime',
-                        env: 'SUPABASE_URL + SERVICE_ROLE_KEY',
-                        ready: Boolean(health.supabaseConfigured),
-                      },
-                      {
-                        label: 'Neon Execution & Checkpointer',
-                        env: 'DATABASE_URL / NEON_DATABASE_URL',
-                        ready: Boolean(health.neonConfigured),
-                      },
-                      {
-                        label: 'Inngest Durable Orchestrator',
-                        env: 'INNGEST_EVENT_KEY + SIGNING_KEY',
-                        ready: Boolean(health.inngestConfigured),
-                      },
-                      {
-                        label: 'Server-side encrypted key storage',
-                        env: 'ENCRYPTION_KEY',
-                        ready: Boolean(health.encryptionConfigured),
-                      },
-                      {
-                        label: 'GitHub App Installation Flow',
-                        env: 'GITHUB_APP_ID + PRIVATE_KEY',
-                        ready: Boolean(health.githubApp?.configured),
-                      },
-                      {
-                        label: 'GitHub Webhook HMAC',
-                        env: 'GITHUB_WEBHOOK_SECRET',
-                        ready: Boolean(health.githubApp?.webhookConfigured),
-                      },
-                    ].map((item) => (
-                      <div
-                        key={item.label}
-                        className="flex items-center justify-between rounded-lg border border-zinc-800 bg-black px-3 py-2"
-                      >
-                        <div className="min-w-0 pr-2">
-                          <p className="font-medium text-zinc-200 truncate">
-                            {item.label}
-                          </p>
-                          <p className="font-mono text-[11px] text-zinc-500 truncate">
-                            {item.env}
-                          </p>
-                        </div>
-                        <span
-                          className={cn(
-                            'text-[11px] font-medium shrink-0',
-                            item.ready ? 'text-emerald-400' : 'text-zinc-500',
-                          )}
-                        >
-                          {item.ready ? 'Ready' : 'Not set'}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="rounded-xl border border-zinc-800 bg-[#0b0b0b] p-4 space-y-2.5">
-                  <p className="text-sm font-medium text-white">
-                    Server AI Provider Credentials
-                  </p>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-xs">
-                    {[
-                      {
-                        label: 'Google Gemini',
-                        env: 'GEMINI_API_KEY',
-                        ready: health.providers.gemini,
-                      },
-                      {
-                        label: 'Groq LPU',
-                        env: 'GROQ_API_KEY',
-                        ready: health.providers.groq,
-                      },
-                      {
-                        label: 'Cloudflare Workers AI',
-                        env: 'CLOUDFLARE_ACCOUNT_ID / API_TOKEN',
-                        ready: health.providers.cloudflare,
-                      },
-                      {
-                        label: 'Hugging Face Router',
-                        env: 'HF_TOKEN',
-                        ready: health.providers.huggingface,
-                      },
-                    ].map((item) => (
-                      <div
-                        key={item.label}
-                        className="flex items-center justify-between rounded-lg border border-zinc-800 bg-black px-3 py-2"
-                      >
-                        <div className="min-w-0 pr-2">
-                          <p className="font-medium text-zinc-200 truncate">
-                            {item.label}
-                          </p>
-                          <p className="font-mono text-[11px] text-zinc-500 truncate">
-                            {item.env}
-                          </p>
-                        </div>
-                        <span
-                          className={cn(
-                            'text-[11px] font-medium shrink-0',
-                            item.ready ? 'text-emerald-400' : 'text-zinc-500',
-                          )}
-                        >
-                          {item.ready ? 'Ready' : 'Not set'}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="rounded-xl border border-zinc-800 bg-[#0b0b0b] p-4 text-xs space-y-2">
-                  <p className="font-medium text-white">Account Token Usage</p>
-                  {!authToken ? (
-                    <p className="text-zinc-400">
-                      Sign in with Supabase Auth to view persisted token and
-                      provider usage metrics.
-                    </p>
-                  ) : usageSummary ? (
-                    <div className="space-y-1.5 text-zinc-300 tabular-nums">
-                      <p>
-                        Total Requests:{' '}
-                        <strong className="text-white">
-                          {usageSummary.totalRequests}
-                        </strong>{' '}
-                        · Prompt Tokens:{' '}
-                        <strong className="text-white">
-                          {usageSummary.totalPromptTokens}
-                        </strong>{' '}
-                        · Output Tokens:{' '}
-                        <strong className="text-white">
-                          {usageSummary.totalOutputTokens}
-                        </strong>
-                      </p>
-                      {Object.keys(usageSummary.byProvider).length > 0 && (
-                        <div className="flex flex-wrap gap-2 pt-1">
-                          {Object.entries(usageSummary.byProvider).map(
-                            ([prov, stats]) => (
-                              <span
-                                key={prov}
-                                className="rounded-md border border-zinc-800 bg-black px-2 py-1 font-mono text-[11px]"
-                              >
-                                {prov}: {stats.requests} req · {stats.tokens} tok
-                              </span>
-                            ),
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    <p className="text-zinc-400">
-                      No usage records logged yet for this account.
-                    </p>
-                  )}
+            {settingsTab === 'knowledge' && (
+              <div className="rounded-xl border border-zinc-800 bg-[#0b0b0b] p-4">
+                <p className="text-sm font-medium text-white">Project knowledge</p>
+                <p className="mt-1 text-xs text-zinc-400">
+                  Manage documents used to provide relevant context in conversations. Technical indexing and vector search remain internal.
+                </p>
+                <div className="mt-3 flex items-center justify-between gap-3">
+                  <span className="text-xs text-zinc-500">{knowledgeDocCount} indexed documents</span>
+                  <Button type="button" size="sm" onClick={() => { setSettingsOpen(false); setKnowledgeOpen(true); }}>
+                    Manage documents
+                  </Button>
                 </div>
               </div>
             )}
