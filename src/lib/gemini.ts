@@ -771,6 +771,20 @@ export async function linkGitHubInstallation(
   return data.installation;
 }
 
+export async function unlinkGitHubInstallation(
+  authToken: string,
+  installationId: number,
+): Promise<void> {
+  const res = await fetch(`/api/github/app/installations/${encodeURIComponent(String(installationId))}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${authToken}` },
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data.error || 'Failed disconnecting GitHub account.');
+  }
+}
+
 export async function fetchGitHubInstallRepos(
   authToken: string,
   installationId?: number,
