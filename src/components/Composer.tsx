@@ -299,7 +299,6 @@ export function Composer({
                 {att.kind === 'image' ? (
                   <ImageIcon className="h-3.5 w-3.5 text-[#2f7bff]" />
                 ) : (
-                ) : (
                   <FileText className="h-3.5 w-3.5 text-zinc-400" />
                 )}
                 <span className="max-w-[160px] truncate">{att.name}</span>
