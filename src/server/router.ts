@@ -1634,6 +1634,7 @@ export async function handleApiRequest(request: Request): Promise<Response> {
                 try {
                   const installationId = await resolveUserInstallationId(
                     user?.userId,
+                    body?.githubConfig?.installationId,
                   );
                   const file = await getRepositoryFile({
                     repo: targetRepo,
