@@ -292,7 +292,7 @@ export function GitHubSettingsSection({
               rel="noreferrer"
               className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 text-xs font-medium text-white hover:bg-zinc-800 whitespace-nowrap"
             >
-              <span>Install GitHub App</span>
+              <span>{installations.length > 0 ? 'Add another account' : 'Connect GitHub'}</span>
               <ExternalLink className="h-3.5 w-3.5" />
             </a>
           )}
@@ -364,6 +364,13 @@ export function GitHubSettingsSection({
             </div>
           </div>
         )}
+      </div>
+
+      <div className="rounded-xl border border-zinc-800 bg-[#0b0b0b] p-3.5">
+        <p className="text-sm font-medium text-zinc-100">GitHub workspace skill</p>
+        <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
+          When a GitHub repository is connected, Brilina can inspect relevant files before answering, follow the repository's conventions, and respect the selected access level. Repository writes must go through the application's approval flow.
+        </p>
       </div>
 
       {/* Repository & Branch Explorer */}
