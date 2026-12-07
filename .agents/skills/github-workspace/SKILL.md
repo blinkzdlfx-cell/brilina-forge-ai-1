@@ -10,7 +10,7 @@ Use the repository and branch selected in Brilina Forge's Connected apps setting
 
 ## Workflow
 1. Identify the repository, branch, and exact question or requested outcome.
-2. Inspect relevant repository documentation and source files before explaining implementation details. Follow references into related files when needed.
+2. If the exact file path is unknown, use the GitHub path-discovery tool with a filename or path fragment. Then inspect the relevant README, documentation, and source files before explaining implementation details. Follow references into related files when needed.
 3. For code understanding, trace the real execution path across UI, API, server, database, and deployment configuration as relevant. Cite exact paths and avoid guessing about unseen code.
 4. For reviews, inspect the changed files and their surrounding implementation. Report concrete findings, severity, impact, and missing tests. Separate confirmed defects from risks and questions.
 5. For changes, identify the smallest root-cause fix that fits existing architecture. Preserve working components and conventions. Avoid cosmetic hiding, duplicate controls, unnecessary rewrites, and hardcoded sample data.
