@@ -46,7 +46,6 @@ export interface ComposerToolOptions {
 
 interface ComposerProps {
   isStreaming: boolean;
-  activeProvider: AIProviderId;
   authToken?: string | null;
   conversationId?: string;
   attachments: Attachment[];
@@ -57,7 +56,6 @@ interface ComposerProps {
 
 export function Composer({
   isStreaming,
-  activeProvider,
   authToken,
   conversationId,
   attachments,
@@ -70,10 +68,8 @@ export function Composer({
   const [speechNotice, setSpeechNotice] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const imageInputRef = useRef<HTMLInputElement>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
 
-  const isGemini = activeProvider === 'gemini';
   const canSend =
     !isStreaming && (text.trim().length > 0 || attachments.length > 0);
 
@@ -287,7 +283,7 @@ export function Composer({
         ref={fileInputRef}
         type="file"
         multiple
-        accept=".txt,.md,.json,.csv,.ts,.tsx,.js,.jsx,.py,.html,.css,.pdf"
+        accept=".txt,.md,.json,.csv,.ts,.tsx,.js,.jsx,.py,.html,.css,.pdf,image/*"
         onChange={(e) => handleFileChange(e, 'file')}
         className="hidden"
       />
