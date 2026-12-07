@@ -1116,7 +1116,6 @@ export default function App() {
         open={authOpen}
         onOpenChange={setAuthOpen}
         user={authUser}
-        dbProvider={health.dbProvider}
         recoveryMode={authRecoveryMode}
         onRecoveryComplete={() => setAuthRecoveryMode(false)}
         onAuthenticated={handleAuthenticated}
