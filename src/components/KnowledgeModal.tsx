@@ -26,7 +26,6 @@ interface KnowledgeModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   chunks: KnowledgeChunk[];
-  dbProvider: string;
   authToken?: string | null;
   onAddChunks: (newChunks: KnowledgeChunk[]) => void;
   onDeleteDoc: (docId: string) => void;
@@ -37,7 +36,6 @@ export function KnowledgeModal({
   open,
   onOpenChange,
   chunks,
-  dbProvider,
   authToken,
   onAddChunks,
   onDeleteDoc,
@@ -96,7 +94,7 @@ export function KnowledgeModal({
       setContent('');
     } catch (err) {
       setIndexError(
-        err instanceof Error ? err.message : 'Failed to embed document.',
+        err instanceof Error ? err.message : 'Failed to process document.',
       );
     } finally {
       setIndexing(false);
@@ -148,7 +146,7 @@ export function KnowledgeModal({
       }
     } catch (err) {
       setSearchError(
-        err instanceof Error ? err.message : 'Vector search failed.',
+        err instanceof Error ? err.message : 'Document search failed.',
       );
     } finally {
       setSearching(false);
@@ -161,11 +159,10 @@ export function KnowledgeModal({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Database className="h-5 w-5 text-[#2f7bff]" />
-            <span>Vector Knowledge Base</span>
+            <span>Project knowledge</span>
           </DialogTitle>
           <DialogDescription>
-            Embed documents with gemini-embedding-2 (768-dim) for semantic RAG
-            retrieval. Active vector backend: {dbProvider}.
+            Add documents and notes that Brilina can reference when answering questions in your conversations.
           </DialogDescription>
         </DialogHeader>
 
@@ -182,7 +179,7 @@ export function KnowledgeModal({
           <div className="rounded-xl border border-zinc-800 bg-[#0c0c0c] p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-sm font-medium text-white">
-                Index New Knowledge
+                Add a document
               </h3>
               <Button
                 type="button"
