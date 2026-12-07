@@ -207,7 +207,7 @@ export function KnowledgeModal({
               rows={3}
               value={content}
               onChange={(e) => setContent(e.target.value)}
-              placeholder="Paste specifications, documentation, or notes to chunk and embed..."
+              placeholder="Paste a document or notes you want Brilina to reference..."
               aria-label="Knowledge document content"
               className="w-full rounded-lg border border-zinc-800 bg-black p-3 text-sm text-white placeholder:text-zinc-500 focus:border-zinc-700 focus:outline-none"
             />
@@ -227,30 +227,30 @@ export function KnowledgeModal({
                 {indexing ? (
                   <>
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    <span>Embedding...</span>
+                    <span>Processing...</span>
                   </>
                 ) : (
                   <>
                     <Plus className="h-3.5 w-3.5" />
-                    <span>Embed & Index</span>
+                    <span>Add document</span>
                   </>
                 )}
               </Button>
             </div>
           </div>
 
-          {/* Semantic Vector Search Test */}
+          {/* Search project knowledge */}
           <div className="rounded-xl border border-zinc-800 bg-[#0c0c0c] p-4 space-y-3">
             <h3 className="text-sm font-medium text-white">
-              Test Semantic Vector Search
+              Search project knowledge
             </h3>
             <form onSubmit={handleSemanticSearch} className="flex gap-2">
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Ask a conceptual query to test cosine similarity..."
-                aria-label="Semantic vector search query"
+                placeholder="Search for information across your saved documents..."
+                aria-label="Search project knowledge"
                 className="h-9 flex-1 rounded-lg border border-zinc-800 bg-black px-3 text-sm text-white placeholder:text-zinc-500 focus:border-zinc-700 focus:outline-none"
               />
               <Button
@@ -301,8 +301,8 @@ export function KnowledgeModal({
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-medium text-white">
-                Indexed Documents ({groupedDocs.length} docs · {chunks.length}{' '}
-                vectors)
+                Saved documents ({groupedDocs.length} docs · {chunks.length}{' '}
+                document sections)
               </h3>
               {chunks.length > 0 && (
                 <button
@@ -310,7 +310,7 @@ export function KnowledgeModal({
                   onClick={onClearAll}
                   className="text-xs text-red-400 hover:underline cursor-pointer"
                 >
-                  Clear all vectors
+                  Clear all documents
                 </button>
               )}
             </div>
@@ -318,7 +318,7 @@ export function KnowledgeModal({
             {groupedDocs.length === 0 ? (
               <p className="rounded-xl border border-zinc-800/80 bg-[#0b0b0b] p-4 text-center text-xs text-zinc-500">
                 No documents indexed yet. Add a note or upload a file above to
-                enable semantic RAG retrieval in chat.
+                let Brilina reference them in future conversations.
               </p>
             ) : (
               <ul className="space-y-1.5">
@@ -332,7 +332,7 @@ export function KnowledgeModal({
                         {doc.title}
                       </p>
                       <p className="text-xs text-zinc-500 tabular-nums">
-                        {doc.source} · {doc.count} chunks
+                        {doc.source}
                       </p>
                     </div>
                     <button
