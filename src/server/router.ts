@@ -853,7 +853,7 @@ export async function handleApiRequest(request: Request): Promise<Response> {
     if (!user) return jsonRes({ error: 'Authentication required.' }, 401);
     const rawId = pathname.slice('/api/github/app/installations/'.length);
     const installationId = Number(rawId);
-    if (!/^\\d+$/.test(rawId) || !Number.isSafeInteger(installationId) || installationId <= 0) {
+    if (!/^\d+$/.test(rawId) || !Number.isSafeInteger(installationId) || installationId <= 0) {
       return jsonRes({ error: 'Valid GitHub installation ID is required.' }, 400);
     }
     try {
