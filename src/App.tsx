@@ -551,7 +551,7 @@ export default function App() {
       thinkingLevel: settings.thinkingLevel,
       useGoogleSearch: false,
       useUrlContext: autoDetectedUrls,
-      useTools: toolOptions.useTools || (getProviderForModel(model) === 'gemini' && Boolean(settings.github.repo)),
+      useTools: getProviderForModel(model) === 'gemini' && Boolean(settings.github.repo),
       jsonMode: false,
       ragContextBlock,
       githubConfig: settings.github,
