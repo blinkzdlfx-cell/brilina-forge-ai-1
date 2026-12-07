@@ -20,6 +20,7 @@ import {
   fetchGitHubRepoTree,
   indexKnowledgeDocument,
   linkGitHubInstallation,
+  unlinkGitHubInstallation,
   type GitHubTreeItem,
 } from '../lib/gemini';
 import type {
@@ -95,6 +96,7 @@ export function GitHubSettingsSection({
   const [fileFilter, setFileFilter] = useState('');
   const [loadingTree, setLoadingTree] = useState(false);
   const [linkingInstall, setLinkingInstall] = useState(false);
+  const [disconnectingInstallation, setDisconnectingInstallation] = useState<number | null>(null);
   const [busyPath, setBusyPath] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -168,6 +170,45 @@ export function GitHubSettingsSection({
       );
     } finally {
       setLinkingInstall(false);
+    }
+  };
+
+  const handleDisconnectInstallation = async (installation: GitHubInstallationRecord) => {
+    if (!authToken) {
+      setError('Sign in before disconnecting a GitHub account.');
+      return;
+    }
+    setDisconnectingInstallation(installation.installationId);
+    setError(null);
+    setStatusMessage(null);
+    try {
+      await unlinkGitHubInstallation(authToken, installation.installationId);
+      const remaining = installations.filter((item) => item.installationId !== installation.installationId);
+      setInstallations(remaining);
+      setInstallRepos([]);
+      setTreeFiles([]);
+      if (config.installationId === installation.installationId) {
+        const fallback = remaining[0];
+        onUpdateConfig({
+          ...config,
+          installationId: fallback?.installationId,
+          accountLogin: fallback?.accountLogin,
+          appInstalled: Boolean(fallback),
+          repo: fallback?.selectedRepo || '',
+          branch: fallback?.defaultBranch || 'main',
+          accessMode: fallback?.permissionLevel || 'read-only',
+        });
+        setInstallationIdInput(fallback ? String(fallback.installationId) : '');
+        if (fallback) {
+          const repos = await fetchGitHubInstallRepos(authToken, fallback.installationId).catch(() => []);
+          setInstallRepos(repos);
+        }
+      }
+      setStatusMessage(`Disconnected @${installation.accountLogin} from Brilina Forge. To revoke the GitHub App itself, use Manage or uninstall on GitHub.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed disconnecting GitHub account.');
+    } finally {
+      setDisconnectingInstallation(null);
     }
   };
 
@@ -336,31 +377,43 @@ export function GitHubSettingsSection({
         {installations.length > 0 && (
           <div className="space-y-2">
             <p className="text-xs font-medium text-zinc-300">Connected GitHub accounts</p>
-            <div className="flex flex-wrap gap-1.5 text-[11px] text-zinc-400">
-            {installations.map((inst) => (
-              <button
-                key={inst.id}
-                type="button"
-                onClick={() => {
-                  setInstallationIdInput(String(inst.installationId));
-                  onUpdateConfig({
-                    ...config,
-                    installationId: inst.installationId,
-                    accountLogin: inst.accountLogin,
-                    appInstalled: true,
-                    accessMode: inst.permissionLevel,
-                  });
-                }}
-                className={cn(
-                  'rounded-md border px-2 py-1 cursor-pointer',
-                  config.installationId === inst.installationId
-                    ? 'border-[#2f7bff] bg-[#2f7bff]/10 text-white'
-                    : 'border-zinc-800 bg-black text-zinc-400 hover:text-white',
-                )}
-              >
-                #{inst.installationId} · @{inst.accountLogin}
-              </button>
-            ))}
+            <div className="space-y-1.5">
+              {installations.map((inst) => (
+                <div key={inst.id} className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInstallationIdInput(String(inst.installationId));
+                      onUpdateConfig({
+                        ...config,
+                        installationId: inst.installationId,
+                        accountLogin: inst.accountLogin,
+                        appInstalled: true,
+                        accessMode: inst.permissionLevel,
+                      });
+                    }}
+                    className={cn(
+                      'min-w-0 flex-1 rounded-lg border px-3 py-2 text-left text-xs transition-colors',
+                      config.installationId === inst.installationId
+                        ? 'border-[#2f7bff] bg-[#2f7bff]/10 text-white'
+                        : 'border-zinc-800 bg-black text-zinc-400 hover:text-white',
+                    )}
+                  >
+                    <span className="block truncate font-medium">@{inst.accountLogin}</span>
+                    <span className="mt-0.5 block text-[10px] text-zinc-500">Installation #{inst.installationId} · {inst.accountType}</span>
+                  </button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={disconnectingInstallation !== null}
+                    onClick={() => void handleDisconnectInstallation(inst)}
+                    className="h-8 shrink-0 px-2 text-xs text-zinc-400 hover:text-red-400"
+                  >
+                    {disconnectingInstallation === inst.installationId ? 'Disconnecting…' : 'Disconnect'}
+                  </Button>
+                </div>
+              ))}
             </div>
           </div>
         )}
