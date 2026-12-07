@@ -1182,17 +1182,16 @@ export default function App() {
 
       {/* Tabbed Settings Modal: General | AI Providers | GitHub App | Usage & Stack | Account */}
       <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>
-        <DialogContent className="max-w-2xl max-h-[88vh] overflow-y-auto">
+        <DialogContent className="w-[calc(100vw-2rem)] max-w-3xl max-h-[88vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Brilina Forge AI Settings</DialogTitle>
             <DialogDescription>
-              Manage workspace defaults, encrypted BYOK AI provider keys, GitHub
-              App installations, and Neon / Supabase / Inngest readiness.
+              Manage chat preferences, provider availability, GitHub connection, infrastructure, and your account. Changes save automatically.
             </DialogDescription>
           </DialogHeader>
 
           {/* Settings Tabs */}
-          <div className="mt-4 flex flex-wrap items-center gap-1 rounded-xl border border-zinc-800 bg-[#0b0b0b] p-1">
+          <div className="mt-4 flex flex-nowrap items-center gap-1 overflow-x-auto rounded-xl border border-zinc-800 bg-[#0b0b0b] p-1">
             {[
               { id: 'general' as const, label: 'General', icon: SettingsIcon },
               { id: 'providers' as const, label: 'AI Providers', icon: KeyRound },
@@ -1207,7 +1206,7 @@ export default function App() {
                   type="button"
                   onClick={() => setSettingsTab(tab.id)}
                   className={cn(
-                    'flex flex-1 min-w-[100px] items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap',
+                    'flex shrink-0 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap',
                     settingsTab === tab.id
                       ? 'bg-zinc-800 text-white'
                       : 'text-zinc-400 hover:text-zinc-200',
@@ -1355,13 +1354,7 @@ export default function App() {
             )}
 
             {settingsTab === 'providers' && (
-              <ProviderSettingsSection
-                authToken={authToken}
-                encryptionConfigured={health.encryptionConfigured}
-                onProvidersChanged={() =>
-                  void fetchHealthStatus().then(setHealth).catch(() => {})
-                }
-              />
+              <ProviderSettingsSection providers={health.providers} />
             )}
 
             {settingsTab === 'github' && (
@@ -1405,7 +1398,7 @@ export default function App() {
                         ready: Boolean(health.inngestConfigured),
                       },
                       {
-                        label: 'BYOK AES-256-GCM Vault',
+                        label: 'Server-side encrypted key storage',
                         env: 'ENCRYPTION_KEY',
                         ready: Boolean(health.encryptionConfigured),
                       },
@@ -1447,7 +1440,7 @@ export default function App() {
 
                 <div className="rounded-xl border border-zinc-800 bg-[#0b0b0b] p-4 space-y-2.5">
                   <p className="text-sm font-medium text-white">
-                    Server AI Provider Fallback Secrets
+                    Server AI Provider Credentials
                   </p>
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-xs">
                     {[
@@ -1555,7 +1548,7 @@ export default function App() {
                     <p className="mt-1 text-xs text-zinc-400">
                       {authUser
                         ? `Signed in as ${authUser.displayName} (${authUser.email}).`
-                        : 'Sign in with Supabase Auth to unlock encrypted BYOK keys, synced conversations, private storage uploads, GitHub App installations, and durable background agent tasks.'}
+                        : 'Sign in with Supabase Auth to sync conversations, use private storage uploads, connect GitHub, and run durable background agent tasks.'}
                     </p>
                   </div>
                 </div>

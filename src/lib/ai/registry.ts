@@ -228,7 +228,7 @@ export function resolveProviderCredentials(params: {
     if (!k || k === 'MY_GEMINI_API_KEY' || k === 'YOUR_GEMINI_API_KEY') {
       throw new ProviderConfigurationError(
         'gemini',
-        'GEMINI_API_KEY is not configured. Add it in server secrets or configure a Gemini BYOK key in Settings > AI Providers.',
+        'GEMINI_API_KEY is not configured in the server runtime. Ask the application operator to configure this provider.',
       );
     }
     return { provider: 'gemini', apiKey: k, source: 'system' };
@@ -239,7 +239,7 @@ export function resolveProviderCredentials(params: {
     if (!k) {
       throw new ProviderConfigurationError(
         'groq',
-        'GROQ_API_KEY is not configured. Add it in server secrets or save a Groq BYOK key in Settings > AI Providers.',
+        'GROQ_API_KEY is not configured in the server runtime. Ask the application operator to configure this provider.',
       );
     }
     return { provider: 'groq', apiKey: k, source: 'system' };

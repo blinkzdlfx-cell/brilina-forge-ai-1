@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import {
   ArrowUp,
   Braces,
+  Check,
   Database,
   FileText,
   FolderGit2,
@@ -25,12 +26,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from './ui/dialog';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from './ui/dropdown-menu';
 
 interface SpeechRecognitionEventLike {
   resultIndex: number;
@@ -118,6 +113,7 @@ export function Composer({
   const [driveModalOpen, setDriveModalOpen] = useState(false);
   const [driveTitle, setDriveTitle] = useState('');
   const [driveContent, setDriveContent] = useState('');
+  const [toolsOpen, setToolsOpen] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
@@ -423,201 +419,37 @@ export function Composer({
           className="w-full resize-none bg-transparent px-2 py-2 text-[16px] leading-6 text-white placeholder:text-zinc-500 focus:outline-none min-h-11 max-h-36 overflow-y-auto [field-sizing:content]"
         />
 
-        {/* Controls row */}
-        <div className="mt-1 flex items-center justify-between gap-2 px-1">
-          {/* Left: Plus dropdown + AI capability toggles */}
-          <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  aria-label="Add attachment"
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-zinc-300 transition-colors hover:bg-zinc-800 hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500"
-                >
-                  <Plus className="h-5 w-5" />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start">
-                <DropdownMenuItem
-                  onSelect={() => fileInputRef.current?.click()}
-                >
-                  <FileText className="h-4 w-4 text-zinc-400" />
-                  <span>Upload File</span>
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onSelect={() => imageInputRef.current?.click()}
-                >
-                  <ImageIcon className="h-4 w-4 text-zinc-400" />
-                  <span>Upload Image</span>
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => setDriveModalOpen(true)}>
-                  <HardDrive className="h-4 w-4 text-zinc-400" />
-                  <span>Add from Drive</span>
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={onOpenGitHubSettings}>
-                  <FolderGit2 className="h-4 w-4 text-[#2f7bff]" />
-                  <span>
-                    {githubRepo ? `GitHub (${githubRepo})` : 'Add from GitHub'}
-                  </span>
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-
-            <button
-              type="button"
-              disabled={!isGemini}
-              title={
-                isGemini
-                  ? 'Google Search grounding'
-                  : 'Google Search requires a Gemini model'
-              }
-              aria-label="Toggle Google Search grounding"
-              aria-pressed={isGemini && toolOptions.useGoogleSearch}
-              onClick={() => onToggleTool('useGoogleSearch')}
-              className={cn(
-                'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors whitespace-nowrap',
-                !isGemini
-                  ? 'text-zinc-600 cursor-not-allowed opacity-60'
-                  : toolOptions.useGoogleSearch
-                    ? 'bg-[#2f7bff]/20 text-[#75a8ff] cursor-pointer'
-                    : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200 cursor-pointer',
-              )}
-            >
-              <Globe className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Search</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={!isGemini}
-              title={
-                isGemini
-                  ? 'URL Context grounding'
-                  : 'URL Context requires a Gemini model'
-              }
-              aria-label="Toggle URL Context grounding"
-              aria-pressed={isGemini && toolOptions.useUrlContext}
-              onClick={() => onToggleTool('useUrlContext')}
-              className={cn(
-                'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors whitespace-nowrap',
-                !isGemini
-                  ? 'text-zinc-600 cursor-not-allowed opacity-60'
-                  : toolOptions.useUrlContext
-                    ? 'bg-[#2f7bff]/20 text-[#75a8ff] cursor-pointer'
-                    : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200 cursor-pointer',
-              )}
-            >
-              <Link2 className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">URL</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={!isGemini}
-              title={
-                isGemini
-                  ? 'Agentic function calling (GitHub inspector, Knowledge RAG, Math, Time)'
-                  : 'Agent Tools require a Gemini model'
-              }
-              aria-label="Toggle Agent Tools"
-              aria-pressed={isGemini && toolOptions.useTools}
-              onClick={() => onToggleTool('useTools')}
-              className={cn(
-                'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors whitespace-nowrap',
-                !isGemini
-                  ? 'text-zinc-600 cursor-not-allowed opacity-60'
-                  : toolOptions.useTools
-                    ? 'bg-[#2f7bff]/20 text-[#75a8ff] cursor-pointer'
-                    : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200 cursor-pointer',
-              )}
-            >
-              <Wrench className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Tools</span>
-            </button>
-
-            <button
-              type="button"
-              aria-label="Toggle Vector RAG retrieval"
-              aria-pressed={toolOptions.useVectorRag}
-              onClick={() => {
-                if (knowledgeCount === 0) {
-                  onOpenKnowledge();
-                } else {
-                  onToggleTool('useVectorRag');
-                }
-              }}
-              className={cn(
-                'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap',
-                toolOptions.useVectorRag && knowledgeCount > 0
-                  ? 'bg-[#2f7bff]/20 text-[#75a8ff]'
-                  : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200',
-              )}
-            >
-              <Database className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">
-                RAG{knowledgeCount > 0 ? ` (${knowledgeCount})` : ''}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              aria-label="Toggle strict JSON output mode"
-              aria-pressed={toolOptions.jsonMode}
-              onClick={() => onToggleTool('jsonMode')}
-              className={cn(
-                'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap',
-                toolOptions.jsonMode
-                  ? 'bg-[#2f7bff]/20 text-[#75a8ff]'
-                  : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200',
-              )}
-            >
-              <Braces className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">JSON</span>
-            </button>
-
-            {speechNotice && (
-              <span className="text-xs text-zinc-400 px-2 whitespace-nowrap">
-                {speechNotice}
-              </span>
-            )}
+        {toolsOpen && (
+          <div id="composer-tools-panel" className="mb-2 rounded-2xl border border-zinc-800 bg-[#111111] p-2.5">
+            <p className="px-1 pb-2 text-[11px] font-medium uppercase tracking-wide text-zinc-500">Attachments &amp; tools</p>
+            <div className="grid grid-cols-2 gap-1 sm:grid-cols-3">
+              <button type="button" onClick={() => { setToolsOpen(false); fileInputRef.current?.click(); }} className="flex min-w-0 items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs text-zinc-300 hover:bg-zinc-800 hover:text-white"><FileText className="h-4 w-4 shrink-0 text-zinc-400" /><span>Upload file</span></button>
+              <button type="button" onClick={() => { setToolsOpen(false); imageInputRef.current?.click(); }} className="flex min-w-0 items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs text-zinc-300 hover:bg-zinc-800 hover:text-white"><ImageIcon className="h-4 w-4 shrink-0 text-zinc-400" /><span>Upload image</span></button>
+              <button type="button" onClick={() => { setToolsOpen(false); setDriveModalOpen(true); }} className="flex min-w-0 items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs text-zinc-300 hover:bg-zinc-800 hover:text-white"><HardDrive className="h-4 w-4 shrink-0 text-zinc-400" /><span>Add from Drive</span></button>
+              <button type="button" onClick={() => { setToolsOpen(false); onOpenGitHubSettings(); }} className="flex min-w-0 items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs text-zinc-300 hover:bg-zinc-800 hover:text-white"><FolderGit2 className="h-4 w-4 shrink-0 text-zinc-400" /><span className="truncate">{githubRepo ? `GitHub · ${githubRepo}` : 'Connect GitHub'}</span></button>
+              <button type="button" disabled={!isGemini} aria-pressed={isGemini && toolOptions.useGoogleSearch} onClick={() => onToggleTool('useGoogleSearch')} title="Google Search grounding requires Gemini" className={cn("flex min-w-0 items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs disabled:cursor-not-allowed disabled:opacity-40", isGemini && toolOptions.useGoogleSearch ? "bg-[#2f7bff]/15 text-[#75a8ff]" : "text-zinc-300 hover:bg-zinc-800 hover:text-white")}><Globe className="h-4 w-4 shrink-0" /><span className="flex-1">Search</span>{isGemini && toolOptions.useGoogleSearch && <Check className="h-3.5 w-3.5" />}</button>
+              <button type="button" disabled={!isGemini} aria-pressed={isGemini && toolOptions.useUrlContext} onClick={() => onToggleTool('useUrlContext')} title="URL Context requires Gemini" className={cn("flex min-w-0 items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs disabled:cursor-not-allowed disabled:opacity-40", isGemini && toolOptions.useUrlContext ? "bg-[#2f7bff]/15 text-[#75a8ff]" : "text-zinc-300 hover:bg-zinc-800 hover:text-white")}><Link2 className="h-4 w-4 shrink-0" /><span className="flex-1">URL context</span>{isGemini && toolOptions.useUrlContext && <Check className="h-3.5 w-3.5" />}</button>
+              <button type="button" disabled={!isGemini} aria-pressed={isGemini && toolOptions.useTools} onClick={() => onToggleTool('useTools')} title="Agent tools require Gemini" className={cn("flex min-w-0 items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs disabled:cursor-not-allowed disabled:opacity-40", isGemini && toolOptions.useTools ? "bg-[#2f7bff]/15 text-[#75a8ff]" : "text-zinc-300 hover:bg-zinc-800 hover:text-white")}><Wrench className="h-4 w-4 shrink-0" /><span className="flex-1">Agent tools</span>{isGemini && toolOptions.useTools && <Check className="h-3.5 w-3.5" />}</button>
+              <button type="button" aria-pressed={toolOptions.useVectorRag} onClick={() => { if (knowledgeCount === 0) { setToolsOpen(false); onOpenKnowledge(); } else { onToggleTool('useVectorRag'); } }} className={cn("flex min-w-0 items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs", toolOptions.useVectorRag && knowledgeCount > 0 ? "bg-[#2f7bff]/15 text-[#75a8ff]" : "text-zinc-300 hover:bg-zinc-800 hover:text-white")}><Database className="h-4 w-4 shrink-0" /><span className="flex-1 truncate">Knowledge{knowledgeCount > 0 ? ` · ${knowledgeCount}` : ''}</span>{toolOptions.useVectorRag && knowledgeCount > 0 && <Check className="h-3.5 w-3.5" />}</button>
+              <button type="button" aria-pressed={toolOptions.jsonMode} onClick={() => onToggleTool('jsonMode')} className={cn("flex min-w-0 items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs", toolOptions.jsonMode ? "bg-[#2f7bff]/15 text-[#75a8ff]" : "text-zinc-300 hover:bg-zinc-800 hover:text-white")}><Braces className="h-4 w-4 shrink-0" /><span className="flex-1">JSON output</span>{toolOptions.jsonMode && <Check className="h-3.5 w-3.5" />}</button>
+            </div>
+            {!isGemini && <p className="px-1 pt-2 text-[11px] text-zinc-500">Search grounding, URL context and agent tools are available when a Gemini model is selected.</p>}
           </div>
+        )}
 
-          {/* Right: Mic + Send/Stop */}
-          <div className="flex shrink-0 items-center gap-1.5">
-            <button
-              type="button"
-              onClick={handleToggleMic}
-              aria-label={isRecording ? 'Stop recording' : 'Start voice input'}
-              aria-pressed={isRecording}
-              className={cn(
-                'flex h-9 w-9 items-center justify-center rounded-full transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500',
-                isRecording
-                  ? 'bg-red-500/15 text-red-500 animate-pulse'
-                  : 'text-zinc-300 hover:bg-zinc-800 hover:text-white',
-              )}
-            >
-              <Mic className="h-4 w-4" />
+        <div className="mt-1 flex items-center justify-between gap-2 px-1">
+          <div className="flex min-w-0 items-center gap-2">
+            <button type="button" aria-label={toolsOpen ? "Close attachments and tools" : "Open attachments and tools"} aria-expanded={toolsOpen} aria-controls="composer-tools-panel" onClick={() => setToolsOpen((open) => !open)} className={cn("flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500", toolsOpen ? "bg-zinc-800 text-white" : "text-zinc-300 hover:bg-zinc-800 hover:text-white")}>
+              <Plus className={cn("h-5 w-5 transition-transform", toolsOpen && "rotate-45")} />
             </button>
-
+            {speechNotice && <span className="max-w-[180px] truncate text-xs text-zinc-400">{speechNotice}</span>}
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button type="button" onClick={handleToggleMic} aria-label={isRecording ? 'Stop recording' : 'Start voice input'} aria-pressed={isRecording} className={cn('flex h-9 w-9 items-center justify-center rounded-full transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500', isRecording ? 'bg-red-500/15 text-red-500 animate-pulse' : 'text-zinc-300 hover:bg-zinc-800 hover:text-white')}><Mic className="h-4 w-4" /></button>
             {isStreaming ? (
-              <button
-                type="button"
-                onClick={onStop}
-                aria-label="Stop generating"
-                className="flex h-9 w-9 items-center justify-center rounded-full bg-white text-black transition-colors hover:bg-zinc-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400"
-              >
-                <Square className="h-3.5 w-3.5 fill-current" />
-              </button>
+              <button type="button" onClick={onStop} aria-label="Stop generating" className="flex h-9 w-9 items-center justify-center rounded-full bg-white text-black transition-colors hover:bg-zinc-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400"><Square className="h-3.5 w-3.5 fill-current" /></button>
             ) : (
-              <button
-                type="button"
-                onClick={handleSubmit}
-                disabled={!canSend}
-                aria-label="Send message"
-                className="flex h-9 w-9 items-center justify-center rounded-full bg-[#2f7bff] text-white transition-colors hover:bg-[#2566d9] disabled:bg-zinc-800 disabled:text-zinc-500 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2f7bff]"
-              >
-                <ArrowUp className="h-4 w-4" />
-              </button>
+              <button type="button" onClick={handleSubmit} disabled={!canSend} aria-label="Send message" className="flex h-9 w-9 items-center justify-center rounded-full bg-[#2f7bff] text-white transition-colors hover:bg-[#2566d9] disabled:bg-zinc-800 disabled:text-zinc-500 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2f7bff]"><ArrowUp className="h-4 w-4" /></button>
             )}
           </div>
         </div>
