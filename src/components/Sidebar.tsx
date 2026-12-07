@@ -1,10 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
-  BarChart3,
-  Bot,
   Check,
-  Database,
-  FolderGit2,
   MessageSquare,
   PanelLeftClose,
   Pencil,
@@ -25,20 +21,14 @@ interface SidebarProps {
   isOpen: boolean;
   userName: string;
   authUser: AuthUser | null;
-  connectedRepo: string;
-  knowledgeDocCount: number;
-  activeTaskCount?: number;
   onCloseMobile: () => void;
   onToggleCollapse: () => void;
   onNewChat: () => void;
   onSelectChat: (id: string) => void;
   onRenameChat: (id: string, newTitle: string) => void;
   onDeleteChat: (id: string) => void;
-  onOpenTasks: () => void;
-  onOpenKnowledge: () => void;
-  onOpenModelChart: () => void;
   onOpenSettings: (
-    tab?: 'general' | 'providers' | 'github' | 'stack' | 'account',
+    tab?: 'general' | 'memory' | 'connected' | 'account',
   ) => void;
   onOpenAuth: () => void;
 }
@@ -49,18 +39,12 @@ export function Sidebar({
   isOpen,
   userName,
   authUser,
-  connectedRepo,
-  knowledgeDocCount,
-  activeTaskCount = 0,
   onCloseMobile,
   onToggleCollapse,
   onNewChat,
   onSelectChat,
   onRenameChat,
   onDeleteChat,
-  onOpenTasks,
-  onOpenKnowledge,
-  onOpenModelChart,
   onOpenSettings,
   onOpenAuth,
 }: SidebarProps) {
@@ -291,62 +275,8 @@ export function Sidebar({
           )}
         </nav>
 
-        {/* Bottom footer: Agent Tasks, Knowledge Base, GitHub Repo, Model Chart, Settings + Account */}
+        {/* Settings and account */}
         <div className="border-t border-zinc-900 p-2.5 space-y-1">
-          <button
-            type="button"
-            onClick={onOpenTasks}
-            className="flex w-full items-center justify-between gap-2.5 rounded-xl px-2.5 py-2 text-sm text-zinc-300 transition-colors hover:bg-zinc-900 hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-600"
-          >
-            <span className="flex items-center gap-2.5">
-              <Bot className="h-4 w-4 text-[#2f7bff]" />
-              <span>Agent Tasks</span>
-            </span>
-            {activeTaskCount > 0 && (
-              <span className="text-xs font-mono tabular-nums text-[#5b9bff]">
-                {activeTaskCount}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenKnowledge}
-            className="flex w-full items-center justify-between gap-2.5 rounded-xl px-2.5 py-2 text-sm text-zinc-300 transition-colors hover:bg-zinc-900 hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-600"
-          >
-            <span className="flex items-center gap-2.5">
-              <Database className="h-4 w-4 text-zinc-400" />
-              <span>Knowledge &amp; Vectors</span>
-            </span>
-            {knowledgeDocCount > 0 && (
-              <span className="text-xs font-mono tabular-nums text-zinc-400">
-                {knowledgeDocCount}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onOpenSettings('github')}
-            className="flex w-full items-center justify-between gap-2.5 rounded-xl px-2.5 py-2 text-sm text-zinc-300 transition-colors hover:bg-zinc-900 hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-600"
-          >
-            <span className="flex min-w-0 items-center gap-2.5">
-              <FolderGit2 className="h-4 w-4 shrink-0 text-zinc-400" />
-              <span className="truncate">
-                {connectedRepo || 'GitHub & Coding'}
-              </span>
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenModelChart}
-            className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-sm text-zinc-300 transition-colors hover:bg-zinc-900 hover:text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-600"
-          >
-            <BarChart3 className="h-4 w-4 text-zinc-400" />
-            <span>Model Chart &amp; Stack</span>
-          </button>
-
           <button
             type="button"
             onClick={() => onOpenSettings('general')}
