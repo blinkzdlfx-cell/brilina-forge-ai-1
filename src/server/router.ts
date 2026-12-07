@@ -62,6 +62,7 @@ import {
   createOrGetIdempotentUserTask,
   deleteUserByokProviderKey,
   deleteUserConversation,
+  deleteUserGitHubInstallation,
   getUserDecryptedByokKey,
   getUserSettings,
   getUserTaskById,
@@ -845,6 +846,22 @@ export async function handleApiRequest(request: Request): Promise<Response> {
     if (!user) return jsonRes({ error: 'Authentication required.' }, 401);
     const installations = await listUserGitHubInstallations(user.userId);
     return jsonRes({ installations });
+  }
+
+  if (pathname.startsWith('/api/github/app/installations/') && method === 'DELETE') {
+    const user = await verifySupabaseRequestUser(request);
+    if (!user) return jsonRes({ error: 'Authentication required.' }, 401);
+    const rawId = pathname.slice('/api/github/app/installations/'.length);
+    const installationId = Number(rawId);
+    if (!/^\\d+$/.test(rawId) || !Number.isSafeInteger(installationId) || installationId <= 0) {
+      return jsonRes({ error: 'Valid GitHub installation ID is required.' }, 400);
+    }
+    try {
+      await deleteUserGitHubInstallation(user.userId, installationId);
+      return jsonRes({ ok: true });
+    } catch (err) {
+      return jsonRes({ error: err instanceof Error ? err.message : 'Failed disconnecting GitHub installation.' }, 500);
+    }
   }
 
   if (pathname === '/api/github/app/installations' && method === 'POST') {
