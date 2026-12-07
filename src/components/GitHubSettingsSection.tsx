@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
-  Copy,
   Database,
   ExternalLink,
   FileCode2,
@@ -74,28 +73,6 @@ const PERMISSION_LEVELS: Array<{
   },
 ];
 
-const CODEX_WORKFLOW_YAML = `name: Brilina Forge Codex Review
-on:
-  pull_request:
-    types: [opened, synchronize]
-
-jobs:
-  ai-review:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: write
-    steps:
-      - uses: actions/checkout@v4
-      - name: Run Brilina Forge PR Check
-        env:
-          BRILINA_ENDPOINT: \${{ secrets.BRILINA_WORKER_URL }}
-        run: |
-          git diff origin/\${{ github.base_ref }}...HEAD > pr.diff
-          curl -sS -X POST "$BRILINA_ENDPOINT/api/chat/stream" \\
-            -H "Content-Type: application/json" \\
-            -d '{"model":"gemini-4-hydrogen","messages":[{"role":"user","content":"Review this PR diff for bugs and security risks."}]}'`;
-
 export function GitHubSettingsSection({
   config,
   githubAppStatus,
@@ -121,7 +98,6 @@ export function GitHubSettingsSection({
   const [busyPath, setBusyPath] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [workflowCopied, setWorkflowCopied] = useState(false);
 
   useEffect(() => {
     if (!authToken) return;
@@ -291,16 +267,6 @@ export function GitHubSettingsSection({
       .slice(0, 40);
   }, [treeFiles, fileFilter]);
 
-  const handleCopyWorkflow = async () => {
-    try {
-      await navigator.clipboard.writeText(CODEX_WORKFLOW_YAML);
-      setWorkflowCopied(true);
-      setTimeout(() => setWorkflowCopied(false), 1800);
-    } catch {
-      // ignore
-    }
-  };
-
   return (
     <div className="space-y-4">
       {/* GitHub App Installation Card */}
@@ -330,6 +296,15 @@ export function GitHubSettingsSection({
               <ExternalLink className="h-3.5 w-3.5" />
             </a>
           )}
+          <a
+            href="https://github.com/settings/installations"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-800 px-3 text-xs font-medium text-zinc-300 hover:bg-zinc-800 hover:text-white whitespace-nowrap"
+          >
+            <span>Manage or uninstall</span>
+            <ExternalLink className="h-3.5 w-3.5" />
+          </a>
         </div>
 
         <form onSubmit={handleLinkInstallation} className="flex flex-wrap gap-2">
@@ -569,34 +544,6 @@ export function GitHubSettingsSection({
         </div>
       )}
 
-      {/* Codex-style PR Review GitHub Action Template */}
-      <div className="rounded-xl border border-zinc-800 bg-[#0b0b0b] p-3.5 space-y-2">
-        <div className="flex items-center justify-between gap-2">
-          <p className="text-xs font-medium text-zinc-200">
-            GitHub Actions PR Review Workflow (CI Template)
-          </p>
-          <button
-            type="button"
-            onClick={handleCopyWorkflow}
-            className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-white cursor-pointer"
-          >
-            {workflowCopied ? (
-              <>
-                <Check className="h-3.5 w-3.5 text-emerald-400" />
-                <span>Copied YAML</span>
-              </>
-            ) : (
-              <>
-                <Copy className="h-3.5 w-3.5" />
-                <span>Copy .yml</span>
-              </>
-            )}
-          </button>
-        </div>
-        <pre className="max-h-32 overflow-auto rounded-lg border border-zinc-800 bg-black p-2.5 font-mono text-[11px] leading-relaxed text-zinc-400">
-          {CODEX_WORKFLOW_YAML}
-        </pre>
-      </div>
     </div>
   );
 }
