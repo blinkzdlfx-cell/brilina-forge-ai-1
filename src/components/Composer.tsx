@@ -8,7 +8,7 @@ import {
   Square,
   X,
 } from 'lucide-react';
-import type { AIProviderId, Attachment } from '../lib/types';
+import type { Attachment } from '../lib/types';
 import { cn } from '../lib/utils';
 import { Button } from './ui/button';
 
@@ -287,15 +287,6 @@ export function Composer({
         onChange={(e) => handleFileChange(e, 'file')}
         className="hidden"
       />
-      <input
-        ref={imageInputRef}
-        type="file"
-        multiple
-        accept="image/*"
-        onChange={(e) => handleFileChange(e, 'image')}
-        className="hidden"
-      />
-
       <div className="max-w-3xl mx-auto rounded-[28px] bg-[#1a1a1a] border border-zinc-800 px-3 py-2.5 shadow-xl">
         {/* Attachment chips */}
         {attachments.length > 0 && (
