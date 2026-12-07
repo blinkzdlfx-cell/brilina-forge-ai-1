@@ -23,7 +23,7 @@ import {
   type ActiveArtifact,
 } from './components/ArtifactPreviewPane';
 import { AuthModal } from './components/AuthModal';
-import { Composer, type ComposerToolOptions } from './components/Composer';
+import { Composer } from './components/Composer';
 import { EmptyState } from './components/EmptyState';
 import { GitHubSettingsSection } from './components/GitHubSettingsSection';
 import { KnowledgeModal } from './components/KnowledgeModal';
@@ -217,14 +217,6 @@ export default function App() {
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authRecoveryMode, setAuthRecoveryMode] = useState(false);
-
-  const [toolOptions, setToolOptions] = useState<ComposerToolOptions>({
-    useGoogleSearch: false,
-    useUrlContext: false,
-    useTools: false,
-    useVectorRag: true,
-    jsonMode: false,
-  });
 
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
     if (typeof window !== 'undefined') {
@@ -557,10 +549,10 @@ export default function App() {
       systemInstruction: effectiveSystemInstruction,
       showReasoning: settings.showReasoning,
       thinkingLevel: settings.thinkingLevel,
-      useGoogleSearch: toolOptions.useGoogleSearch,
-      useUrlContext: toolOptions.useUrlContext || autoDetectedUrls,
+      useGoogleSearch: false,
+      useUrlContext: autoDetectedUrls,
       useTools: toolOptions.useTools || (getProviderForModel(model) === 'gemini' && Boolean(settings.github.repo)),
-      jsonMode: toolOptions.jsonMode,
+      jsonMode: false,
       ragContextBlock,
       githubConfig: settings.github,
       authToken,
@@ -720,7 +712,6 @@ export default function App() {
 
     let ragContextBlock: string | undefined;
     if (
-      toolOptions.useVectorRag &&
       settings.enableRagByDefault &&
       text.trim() &&
       (knowledgeChunks.length > 0 || health.dbProvider !== 'local')
