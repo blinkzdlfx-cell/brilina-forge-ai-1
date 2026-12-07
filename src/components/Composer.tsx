@@ -86,7 +86,6 @@ export function Composer({
 
   const handleFileChange = (
     e: React.ChangeEvent<HTMLInputElement>,
-    kind: 'file' | 'image',
   ) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
@@ -133,7 +132,7 @@ export function Composer({
           ? crypto.randomUUID()
           : `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
-      if (kind === 'image' || file.type.startsWith('image/')) {
+      if (file.type.startsWith('image/')) {
         const reader = new FileReader();
         reader.onload = () => {
           const dataUrl =
@@ -276,7 +275,7 @@ export function Composer({
         type="file"
         multiple
         accept=".txt,.md,.json,.csv,.ts,.tsx,.js,.jsx,.py,.html,.css,.pdf,image/*"
-        onChange={(e) => handleFileChange(e, 'file')}
+        onChange={handleFileChange}
         className="hidden"
       />
       <div className="max-w-3xl mx-auto rounded-[28px] bg-[#1a1a1a] border border-zinc-800 px-3 py-2.5 shadow-xl">
