@@ -1122,12 +1122,11 @@ export default function App() {
         onSignOut={handleSignOut}
       />
 
-      {/* Knowledge Base & Vector Search Modal */}
+      {/* Project Knowledge Manager */}
       <KnowledgeModal
         open={knowledgeOpen}
         onOpenChange={setKnowledgeOpen}
         chunks={knowledgeChunks}
-        dbProvider={health.dbProvider}
         authToken={authToken}
         onAddChunks={(newChunks) =>
           setKnowledgeChunks((prev) => [...prev, ...newChunks])
@@ -1146,7 +1145,7 @@ export default function App() {
         dbProvider={health.dbProvider}
       />
 
-      {/* Tabbed Settings Modal: General | AI Providers | GitHub App | Usage & Stack | Account */}
+      {/* Settings */}
       <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>
         <DialogContent className="w-[calc(100vw-2rem)] max-w-3xl max-h-[88vh] overflow-y-auto">
           <DialogHeader>
