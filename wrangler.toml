@@ -1,0 +1,19 @@
+# Brilina Forge AI — Cloudflare Workers configuration
+name = "brilina-forge-ai"
+main = "src/edge/worker.ts"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+
+# Enable only after creating a Workers AI binding in this environment:
+# [ai]
+# binding = "AI"
+
+# Optional KV cache binding:
+# [[kv_namespaces]]
+# binding = "CACHE_KV"
+# id = "<YOUR_KV_NAMESPACE_ID>"
