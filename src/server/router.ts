@@ -1242,6 +1242,7 @@ export async function handleApiRequest(request: Request): Promise<Response> {
         repo?: string;
         branch?: string;
         accessMode?: GitHubPermissionLevel;
+        installationId?: number;
       };
       messages?: UnifiedChatMessage[];
     }>(request);
@@ -1605,7 +1606,7 @@ export async function handleApiRequest(request: Request): Promise<Response> {
                 const limit = Math.min(20, Math.max(1, Number(fc.args?.limit) || 12));
                 try {
                   if (!targetRepo || !query) throw new Error('Connected repository and path query are required.');
-                  const installationId = await resolveUserInstallationId(user?.userId);
+                  const installationId = await resolveUserInstallationId(user?.userId, body?.githubConfig?.installationId);
                   const tree = await getRepositoryTree({
                     repo: targetRepo,
                     branch: targetBranch,
