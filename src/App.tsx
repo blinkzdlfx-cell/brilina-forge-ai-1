@@ -66,7 +66,6 @@ import {
   fetchSyncedConversations,
   fetchSyncedSettings,
   getProviderForModel,
-  linkGitHubInstallation,
   MODEL_OPTIONS,
   saveSyncedSettings,
   streamChatResponse,
@@ -411,41 +410,21 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!authToken || typeof window === 'undefined') return;
+    if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
-    const installationId = Number(params.get('installation_id'));
-    const returnedState = params.get('state') || '';
-    const expectedState = sessionStorage.getItem('brilina-github-install-state') || '';
-    if (!Number.isSafeInteger(installationId) || installationId <= 0 || !returnedState || !expectedState || returnedState !== expectedState) return;
-    sessionStorage.removeItem('brilina-github-install-state');
-    void linkGitHubInstallation(authToken, {
-      installationId,
-      permissionLevel: 'read-only',
-    }).then((installation) => {
-      setSettings((previous) => ({
-        ...previous,
-        github: {
-          ...previous.github,
-          installationId: installation.installationId,
-          accountLogin: installation.accountLogin,
-          appInstalled: true,
-          repo: installation.selectedRepo || '',
-          branch: installation.defaultBranch || 'main',
-          accessMode: installation.permissionLevel,
-        },
-      }));
-      setSettingsTab('connected');
-      setConnectedAppOpen(true);
-      setSettingsOpen(true);
-      const cleanUrl = new URL(window.location.href);
-      cleanUrl.searchParams.delete('installation_id');
-      cleanUrl.searchParams.delete('setup_action');
-      cleanUrl.searchParams.delete('state');
-      window.history.replaceState({}, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
-    }).catch((error) => {
-      console.error('GitHub installation could not be linked:', error);
-    });
-  }, [authToken]);
+    const status = params.get('github_connected');
+    if (!status) return;
+    setSettingsTab('connected');
+    setConnectedAppOpen(true);
+    setSettingsOpen(true);
+    if (status === 'error') {
+      console.error('GitHub connection failed:', params.get('github_message') || 'Unknown error');
+    }
+    const cleanUrl = new URL(window.location.href);
+    cleanUrl.searchParams.delete('github_connected');
+    cleanUrl.searchParams.delete('github_message');
+    window.history.replaceState({}, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+  }, []);
 
   useEffect(() => {
     if (!authToken) return;
