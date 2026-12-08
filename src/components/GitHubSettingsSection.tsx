@@ -1,16 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Check,
-  Database,
-  ExternalLink,
-  FileCode2,
-  FolderGit2,
-  GitBranch,
-  Link2,
-  Loader2,
-  Plus,
-  Search,
-  ShieldAlert,
+  Check, ChevronDown, ExternalLink, FileCode2, Folder, FolderGit2,
+  GitBranch, Loader2, Plus, RefreshCw, Search, ShieldCheck, Unplug,
 } from 'lucide-react';
 import {
   fetchGitHubBranches,
@@ -19,15 +10,11 @@ import {
   fetchGitHubInstallRepos,
   fetchGitHubRepoTree,
   indexKnowledgeDocument,
-  linkGitHubInstallation,
   unlinkGitHubInstallation,
   type GitHubTreeItem,
 } from '../lib/gemini';
 import type {
-  Attachment,
-  GitHubConfig,
-  GitHubInstallationRecord,
-  GitHubPermissionLevel,
+  Attachment, GitHubConfig, GitHubInstallationRecord, GitHubPermissionLevel,
 } from '../lib/types';
 import { cn } from '../lib/utils';
 import type { KnowledgeChunk } from '../lib/vectorUtils';
@@ -47,152 +34,154 @@ interface GitHubSettingsSectionProps {
   onIndexChunks: (chunks: KnowledgeChunk[]) => void;
 }
 
-const PERMISSION_LEVELS: Array<{
-  id: GitHubPermissionLevel;
-  label: string;
-  description: string;
-}> = [
-  {
-    id: 'read-only',
-    label: 'Read-only',
-    description: 'Inspect trees & files for answers only',
-  },
-  {
-    id: 'propose-changes',
-    label: 'Propose Changes',
-    description: 'Draft unified diffs in chat without writing to GitHub',
-  },
-  {
-    id: 'branch-commit',
-    label: 'Branch Commit (Approval)',
-    description: 'Create non-default branch + commit ONLY after approval',
-  },
-  {
-    id: 'pull-request',
-    label: 'Pull Request (Approval)',
-    description: 'Commit on working branch + open PR ONLY after approval',
-  },
+const ACCESS_OPTIONS: Array<{ value: GitHubPermissionLevel; label: string; description: string }> = [
+  { value: 'read-only', label: 'Read only', description: 'Search and inspect repositories.' },
+  { value: 'propose-changes', label: 'Suggest changes', description: 'Prepare patches without writing to GitHub.' },
+  { value: 'branch-commit', label: 'Commit to working branch', description: 'Write only after you review and approve the proposed changes.' },
+  { value: 'pull-request', label: 'Create pull requests', description: 'Commit to a working branch and open a PR after approval.' },
 ];
 
 export function GitHubSettingsSection({
-  config,
-  githubAppStatus,
-  authToken,
-  onUpdateConfig,
-  onAttachFile,
-  onIndexChunks,
+  config, githubAppStatus, authToken, onUpdateConfig, onAttachFile, onIndexChunks,
 }: GitHubSettingsSectionProps) {
-  const [installationIdInput, setInstallationIdInput] = useState(
-    config.installationId ? String(config.installationId) : '',
-  );
   const [installations, setInstallations] = useState<GitHubInstallationRecord[]>([]);
-  const [installRepos, setInstallRepos] = useState<
-    Array<{ fullName: string; defaultBranch: string; private: boolean }>
-  >([]);
+  const [repositories, setRepositories] = useState<Array<{ fullName: string; defaultBranch: string; private: boolean; description: string }>>([]);
   const [branches, setBranches] = useState<string[]>([]);
-  const [repoInput, setRepoInput] = useState(config.repo);
-  const [branchInput, setBranchInput] = useState(config.branch || 'main');
-  const [treeFiles, setTreeFiles] = useState<GitHubTreeItem[]>([]);
-  const [fileFilter, setFileFilter] = useState('');
-  const [loadingTree, setLoadingTree] = useState(false);
-  const [linkingInstall, setLinkingInstall] = useState(false);
-  const [disconnectingInstallation, setDisconnectingInstallation] = useState<number | null>(null);
-  const [busyPath, setBusyPath] = useState<string | null>(null);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [files, setFiles] = useState<GitHubTreeItem[]>([]);
+  const [repo, setRepo] = useState(config.repo);
+  const [branch, setBranch] = useState(config.branch || 'main');
+  const [filter, setFilter] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [disconnecting, setDisconnecting] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const activeInstallation = installations.find((item) => item.installationId === config.installationId);
 
   useEffect(() => {
     if (!authToken) return;
-    void fetchGitHubInstallations(authToken).then((list) => {
-      setInstallations(list);
-      if (list[0] && !config.installationId) {
-        setInstallationIdInput(String(list[0].installationId));
-        onUpdateConfig({
-          ...config,
-          installationId: list[0].installationId,
-          accountLogin: list[0].accountLogin,
-          appInstalled: true,
-          repo: config.repo || list[0].selectedRepo || '',
-          branch: config.branch || list[0].defaultBranch || 'main',
-          accessMode: list[0].permissionLevel,
-        });
+    void fetchGitHubInstallations(authToken).then((items) => {
+      setInstallations(items);
+      const active = items.find((item) => item.installationId === config.installationId) || items[0];
+      if (active) {
+        void fetchGitHubInstallRepos(authToken, active.installationId).then(setRepositories).catch((err) => setError(err instanceof Error ? err.message : 'Could not load repositories.'));
+        if (!config.installationId) {
+          onUpdateConfig({ ...config, installationId: active.installationId, accountLogin: active.accountLogin, appInstalled: true, repo: active.selectedRepo || '', branch: active.defaultBranch || 'main' });
+          setRepo(active.selectedRepo || '');
+          setBranch(active.defaultBranch || 'main');
+        }
       }
-      const activeInstallation = list.find((item) => item.installationId === config.installationId) || list[0];
-      if (activeInstallation) {
-        void fetchGitHubInstallRepos(authToken, activeInstallation.installationId)
-          .then(setInstallRepos)
-          .catch((err) => setError(err instanceof Error ? err.message : 'Failed loading GitHub repositories.'));
-      }
-    });
+    }).catch((err) => setError(err instanceof Error ? err.message : 'Could not load GitHub connections.'));
+  // Load once for the current signed-in session; account selection is handled below.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authToken]);
 
-  const handleLinkInstallation = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!authToken) {
-      setError('Sign in with Supabase Auth first to link a GitHub App installation.');
-      return;
-    }
-    const num = Number(installationIdInput.trim());
-    if (!Number.isInteger(num) || num <= 0) {
-      setError('Enter the numeric GitHub App Installation ID from GitHub URL.');
-      return;
-    }
-    setLinkingInstall(true);
-    setError(null);
-    setStatusMessage(null);
-    try {
-      const record = await linkGitHubInstallation(authToken, {
-        installationId: num,
-        selectedRepo: repoInput.trim() || undefined,
-        defaultBranch: branchInput.trim() || 'main',
-        permissionLevel: config.accessMode,
-      });
-      setInstallations((prev) => [
-        record,
-        ...prev.filter((i) => i.installationId !== record.installationId),
-      ]);
-      onUpdateConfig({
-        ...config,
-        installationId: record.installationId,
-        accountLogin: record.accountLogin,
-        appInstalled: true,
-      });
+  const startInstall = () => {
+    if (!githubAppStatus?.installUrl) return;
+    const state = crypto.randomUUID();
+    sessionStorage.setItem('brilina-github-install-state', state);
+    const separator = githubAppStatus.installUrl.includes('?') ? '&' : '?';
+    window.location.assign(`${githubAppStatus.installUrl}${separator}state=${encodeURIComponent(state)}`);
+  };
 
-      const repos = await fetchGitHubInstallRepos(
-        authToken,
-        record.installationId,
-      );
-      setInstallRepos(repos);
-      if (repos[0] && !repoInput.trim()) {
-        setRepoInput(repos[0].fullName);
-        setBranchInput(repos[0].defaultBranch);
-      }
-      setStatusMessage(
-        `Linked GitHub App installation #${record.installationId} (@${record.accountLogin}, ${repos.length} accessible repo(s)).`,
-      );
+  const chooseInstallation = async (installation: GitHubInstallationRecord) => {
+    if (!authToken) return;
+    setError(null);
+    setNotice(null);
+    onUpdateConfig({
+      ...config,
+      installationId: installation.installationId,
+      accountLogin: installation.accountLogin,
+      appInstalled: true,
+      repo: installation.selectedRepo || '',
+      branch: installation.defaultBranch || 'main',
+      accessMode: installation.permissionLevel,
+    });
+    setRepo(installation.selectedRepo || '');
+    setBranch(installation.defaultBranch || 'main');
+    setFiles([]);
+    try {
+      setRepositories(await fetchGitHubInstallRepos(authToken, installation.installationId));
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Failed linking installation.',
-      );
-    } finally {
-      setLinkingInstall(false);
+      setError(err instanceof Error ? err.message : 'Could not load repositories.');
     }
   };
 
-  const handleDisconnectInstallation = async (installation: GitHubInstallationRecord) => {
-    if (!authToken) {
-      setError('Sign in before disconnecting a GitHub account.');
-      return;
+  const chooseRepository = async (nextRepo: string) => {
+    const selected = repositories.find((item) => item.fullName === nextRepo);
+    setRepo(nextRepo);
+    setBranch(selected?.defaultBranch || 'main');
+    setFiles([]);
+    onUpdateConfig({ ...config, repo: nextRepo, branch: selected?.defaultBranch || 'main' });
+    if (!nextRepo || !authToken) return;
+    try {
+      const list = await fetchGitHubBranches(nextRepo, authToken, config.installationId);
+      setBranches(list);
+    } catch {
+      setBranches([selected?.defaultBranch || 'main']);
     }
-    setDisconnectingInstallation(installation.installationId);
+  };
+
+  const loadRepository = async () => {
+    if (!repo || !authToken) return;
+    setLoading(true);
     setError(null);
-    setStatusMessage(null);
+    setNotice(null);
+    try {
+      const [tree, branchList] = await Promise.all([
+        fetchGitHubRepoTree({ repo, branch, installationId: config.installationId, authToken }),
+        fetchGitHubBranches(repo, authToken, config.installationId).catch(() => []),
+      ]);
+      setRepo(tree.repo);
+      setBranch(tree.branch);
+      setFiles(tree.files);
+      setBranches(branchList);
+      onUpdateConfig({ ...config, repo: tree.repo, branch: tree.branch });
+      setNotice(`Loaded ${tree.files.length} repository files.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load repository.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const openFile = async (path: string, action: 'attach' | 'knowledge') => {
+    if (!authToken || !repo) return;
+    setBusy(path);
+    setError(null);
+    try {
+      const file = await fetchGitHubFileContent({ repo, path, branch, installationId: config.installationId, authToken });
+      if (action === 'attach') {
+        onAttachFile({
+          id: `github-${crypto.randomUUID()}`,
+          name: `${repo}/${file.path}`,
+          mimeType: 'text/plain',
+          size: file.size,
+          kind: 'github',
+          textContent: file.content,
+        });
+        setNotice(`Added ${file.path} to the chat context.`);
+      } else {
+        const indexed = await indexKnowledgeDocument({ title: `${repo}/${file.path}`, source: 'github', content: file.content, authToken });
+        onIndexChunks(indexed.chunks);
+        setNotice(`Added ${file.path} to project knowledge.`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not read the selected file.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const disconnect = async (installation: GitHubInstallationRecord) => {
+    if (!authToken) return;
+    setDisconnecting(installation.installationId);
+    setError(null);
     try {
       await unlinkGitHubInstallation(authToken, installation.installationId);
       const remaining = installations.filter((item) => item.installationId !== installation.installationId);
       setInstallations(remaining);
-      setInstallRepos([]);
-      setTreeFiles([]);
       if (config.installationId === installation.installationId) {
         const fallback = remaining[0];
         onUpdateConfig({
@@ -204,429 +193,130 @@ export function GitHubSettingsSection({
           branch: fallback?.defaultBranch || 'main',
           accessMode: fallback?.permissionLevel || 'read-only',
         });
-        setInstallationIdInput(fallback ? String(fallback.installationId) : '');
-        setRepoInput(fallback?.selectedRepo || '');
-        setBranchInput(fallback?.defaultBranch || 'main');
-        if (fallback) {
-          const repos = await fetchGitHubInstallRepos(authToken, fallback.installationId).catch(() => []);
-          setInstallRepos(repos);
-        }
+        setRepo(fallback?.selectedRepo || '');
+        setBranch(fallback?.defaultBranch || 'main');
+        setFiles([]);
+        setRepositories(fallback ? await fetchGitHubInstallRepos(authToken, fallback.installationId).catch(() => []) : []);
       }
-      setStatusMessage(`Disconnected @${installation.accountLogin} from Brilina Forge. To revoke the GitHub App itself, use Manage or uninstall on GitHub.`);
+      setNotice(`Disconnected @${installation.accountLogin} from Brilina Forge. To revoke access completely, uninstall the app in GitHub.`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed disconnecting GitHub account.');
+      setError(err instanceof Error ? err.message : 'Could not disconnect this account.');
     } finally {
-      setDisconnectingInstallation(null);
+      setDisconnecting(null);
     }
   };
 
-  const handleLoadRepoTree = async (e?: React.FormEvent) => {
-    e?.preventDefault();
-    if (!repoInput.trim()) return;
-    setLoadingTree(true);
-    setError(null);
-    setStatusMessage(null);
-    try {
-      const [res, branchList] = await Promise.all([
-        fetchGitHubRepoTree({
-          repo: repoInput.trim(),
-          branch: branchInput.trim() || undefined,
-          installationId: config.installationId,
-          authToken,
-        }),
-        fetchGitHubBranches(
-          repoInput.trim(),
-          authToken,
-          config.installationId,
-        ).catch(() => []),
-      ]);
-      setRepoInput(res.repo);
-      setBranchInput(res.branch);
-      setBranches(branchList);
-      setTreeFiles(res.files);
-      onUpdateConfig({
-        ...config,
-        repo: res.repo,
-        branch: res.branch,
-      });
-      setStatusMessage(
-        `Loaded ${res.files.length} files from ${res.repo}@${res.branch}.`,
-      );
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Failed to load repository.',
-      );
-    } finally {
-      setLoadingTree(false);
-    }
-  };
+  const visibleFiles = useMemo(() => {
+    const query = filter.trim().toLowerCase();
+    return files.filter((file) => !query || file.path.toLowerCase().includes(query)).slice(0, 100);
+  }, [files, filter]);
 
-  const handleAttachOrIndexFile = async (
-    filePath: string,
-    action: 'attach' | 'index',
-  ) => {
-    const activeRepo = repoInput.trim() || config.repo;
-    if (!activeRepo) return;
-    setBusyPath(`${action}:${filePath}`);
-    setError(null);
-    setStatusMessage(null);
-    try {
-      const data = await fetchGitHubFileContent({
-        repo: activeRepo,
-        path: filePath,
-        branch: branchInput.trim() || config.branch || 'main',
-        installationId: config.installationId,
-        authToken,
-      });
-
-      if (action === 'attach') {
-        onAttachFile({
-          id: `gh-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          name: `${activeRepo}:${data.path}`,
-          mimeType: 'text/plain',
-          size: data.size,
-          kind: 'github',
-          textContent: data.content,
-        });
-        setStatusMessage(`Attached ${data.path} to chat context.`);
-      } else {
-        const indexed = await indexKnowledgeDocument({
-          title: `${activeRepo}/${data.path}`,
-          source: 'github',
-          content: data.content,
-          authToken,
-        });
-        onIndexChunks(indexed.chunks);
-        setStatusMessage(
-          `Indexed ${indexed.chunks.length} vector chunks from ${data.path}.`,
-        );
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'File operation failed.');
-    } finally {
-      setBusyPath(null);
-    }
-  };
-
-  const filteredFiles = useMemo(() => {
-    const q = fileFilter.trim().toLowerCase();
-    if (!q) return treeFiles.slice(0, 40);
-    return treeFiles
-      .filter((f) => f.path.toLowerCase().includes(q))
-      .slice(0, 40);
-  }, [treeFiles, fileFilter]);
+  if (!authToken) {
+    return <div className="rounded-2xl border border-zinc-800 bg-[#0b0b0b] p-5 text-sm text-zinc-400">Sign in to connect a GitHub account and access its repositories.</div>;
+  }
 
   return (
-    <div className="space-y-4">
-      {/* GitHub App Installation Card */}
-      <div className="rounded-xl border border-zinc-800 bg-[#0b0b0b] p-3.5 space-y-3">
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <div>
-            <p className="text-sm font-medium text-white flex items-center gap-2">
-              <FolderGit2 className="h-4 w-4 text-[#2f7bff]" />
-              <span>GitHub App Installation</span>
-            </p>
-            <p className="mt-0.5 text-xs text-zinc-400">
-              {config.appInstalled && config.installationId
-                ? `Linked Installation #${config.installationId}${config.accountLogin ? ` (@${config.accountLogin})` : ''} · Short-lived installation tokens stay server-side.`
-                : githubAppStatus?.configured
-                  ? 'Install the Brilina Forge GitHub App, then link your Installation ID for private repo access and approval-gated branch/PR workflows.'
-                  : 'Public repos work directly below. Configure GITHUB_APP_ID, GITHUB_APP_SLUG, GITHUB_APP_PRIVATE_KEY, and GITHUB_WEBHOOK_SECRET on the server for private repos & PR automation.'}
-            </p>
+    <div className="space-y-5">
+      <section className="overflow-hidden rounded-2xl border border-zinc-800 bg-[#0b0b0b]">
+        <div className="flex items-start gap-3 border-b border-zinc-800 p-5">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-zinc-800 bg-black">
+            <FolderGit2 className="h-5 w-5 text-white" />
           </div>
-          {githubAppStatus?.installUrl && (
-            <a
-              href={githubAppStatus.installUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 text-xs font-medium text-white hover:bg-zinc-800 whitespace-nowrap"
-            >
-              <span>{installations.length > 0 ? 'Add another account' : 'Connect GitHub'}</span>
-              <ExternalLink className="h-3.5 w-3.5" />
-            </a>
-          )}
-          <a
-            href="https://github.com/settings/installations"
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-800 px-3 text-xs font-medium text-zinc-300 hover:bg-zinc-800 hover:text-white whitespace-nowrap"
-          >
-            <span>Manage or uninstall</span>
-            <ExternalLink className="h-3.5 w-3.5" />
-          </a>
-          <p className="w-full text-[11px] leading-relaxed text-zinc-500">
-            Disconnect removes an account link from Brilina Forge. Uninstalling the GitHub App revokes its repository access on GitHub.
-          </p>
-        </div>
-
-        <form onSubmit={handleLinkInstallation} className="flex flex-wrap gap-2">
-          <input
-            type="text"
-            inputMode="numeric"
-            value={installationIdInput}
-            onChange={(e) => setInstallationIdInput(e.target.value)}
-            placeholder="GitHub App Installation ID (e.g. 58291042)"
-            aria-label="GitHub App Installation ID"
-            className="h-9 flex-1 min-w-[200px] rounded-lg border border-zinc-800 bg-black px-3 text-xs text-white placeholder:text-zinc-500 focus:border-zinc-700 focus:outline-none"
-          />
-          <Button
-            type="submit"
-            variant="secondary"
-            size="sm"
-            disabled={linkingInstall || !authToken || !installationIdInput.trim()}
-            className="h-9 gap-1.5 text-xs"
-          >
-            {linkingInstall ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Link2 className="h-3.5 w-3.5" />
-            )}
-            <span>Link Installation</span>
+          <div className="min-w-0 flex-1">
+            <h3 className="text-sm font-semibold text-zinc-100">GitHub</h3>
+            <p className="mt-1 text-sm leading-relaxed text-zinc-400">Connect your GitHub account or organization. Brilina can search repositories, inspect files and history, and prepare code changes within the permissions you grant.</p>
+          </div>
+          <Button type="button" size="sm" onClick={startInstall} disabled={!githubAppStatus?.configured || !githubAppStatus.installUrl} className="shrink-0 gap-1.5">
+            <Plus className="h-3.5 w-3.5" /> Connect
           </Button>
-        </form>
-
-        {installations.length > 0 && (
-          <div className="space-y-2">
-            <p className="text-xs font-medium text-zinc-300">Connected GitHub accounts</p>
-            <div className="space-y-1.5">
-              {installations.map((inst) => (
-                <div key={inst.id} className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setInstallationIdInput(String(inst.installationId));
-                      setRepoInput(inst.selectedRepo || '');
-                      setBranchInput(inst.defaultBranch || 'main');
-                      onUpdateConfig({
-                        ...config,
-                        installationId: inst.installationId,
-                        accountLogin: inst.accountLogin,
-                        appInstalled: true,
-                        repo: inst.selectedRepo || '',
-                        branch: inst.defaultBranch || 'main',
-                        accessMode: inst.permissionLevel,
-                      });
-                      if (authToken) {
-                        void fetchGitHubInstallRepos(authToken, inst.installationId)
-                          .then(setInstallRepos)
-                          .catch((err) => setError(err instanceof Error ? err.message : 'Failed loading account repositories.'));
-                      }
-                    }}
-                    className={cn(
-                      'min-w-0 flex-1 rounded-lg border px-3 py-2 text-left text-xs transition-colors',
-                      config.installationId === inst.installationId
-                        ? 'border-[#2f7bff] bg-[#2f7bff]/10 text-white'
-                        : 'border-zinc-800 bg-black text-zinc-400 hover:text-white',
-                    )}
-                  >
-                    <span className="block truncate font-medium">@{inst.accountLogin}</span>
-                    <span className="mt-0.5 block text-[10px] text-zinc-500">Installation #{inst.installationId} · {inst.accountType}</span>
-                  </button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    disabled={disconnectingInstallation !== null}
-                    onClick={() => void handleDisconnectInstallation(inst)}
-                    className="h-8 shrink-0 px-2 text-xs text-zinc-400 hover:text-red-400"
-                  >
-                    {disconnectingInstallation === inst.installationId ? 'Disconnecting…' : 'Disconnect'}
-                  </Button>
-                </div>
-              ))}
-            </div>
-          </div>
+        </div>
+        {!githubAppStatus?.configured && (
+          <div className="border-b border-zinc-800 px-5 py-3 text-xs text-amber-300">GitHub App server credentials are not configured yet. Add the GitHub App ID, slug and private key to enable installation.</div>
         )}
-      </div>
+        <div className="space-y-2 p-5">
+          <div className="flex items-center justify-between">
+            <p className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Connected accounts</p>
+            <span className="text-xs tabular-nums text-zinc-500">{installations.length}</span>
+          </div>
+          {installations.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-zinc-800 px-4 py-8 text-center">
+              <FolderGit2 className="mx-auto h-5 w-5 text-zinc-600" />
+              <p className="mt-2 text-sm text-zinc-300">No GitHub account connected</p>
+              <p className="mt-1 text-xs text-zinc-500">Connect an account to choose the repositories Brilina can access.</p>
+            </div>
+          ) : installations.map((installation) => (
+            <div key={installation.installationId} className={cn('flex items-center gap-3 rounded-xl border p-3', config.installationId === installation.installationId ? 'border-zinc-600 bg-zinc-900/70' : 'border-zinc-800 bg-black/30')}>
+              <div className="flex h-9 w-9 items-center justify-center rounded-full bg-zinc-800 text-xs font-semibold text-zinc-200">{installation.accountLogin.slice(0, 2).toUpperCase()}</div>
+              <button type="button" onClick={() => void chooseInstallation(installation)} className="min-w-0 flex-1 text-left">
+                <span className="block truncate text-sm font-medium text-zinc-100">@{installation.accountLogin}</span>
+                <span className="mt-0.5 block text-xs text-zinc-500">{installation.accountType} · {installation.permissionLevel.replace('-', ' ')}</span>
+              </button>
+              {config.installationId === installation.installationId && <Check className="h-4 w-4 text-emerald-400" />}
+              <button type="button" onClick={() => void disconnect(installation)} disabled={disconnecting !== null} aria-label={`Disconnect @${installation.accountLogin}`} className="rounded-lg p-2 text-zinc-500 hover:bg-zinc-800 hover:text-red-300">
+                {disconnecting === installation.installationId ? <Loader2 className="h-4 w-4 animate-spin" /> : <Unplug className="h-4 w-4" />}
+              </button>
+            </div>
+          ))}
+          <a href="https://github.com/settings/installations" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 pt-1 text-xs text-zinc-500 hover:text-zinc-200">Manage GitHub App access <ExternalLink className="h-3 w-3" /></a>
+        </div>
+      </section>
 
-      <div className="rounded-xl border border-zinc-800 bg-[#0b0b0b] p-3.5">
-        <p className="text-sm font-medium text-zinc-100">GitHub workspace skill</p>
-        <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
-          When a GitHub repository is connected, Brilina can inspect relevant files before answering, follow the repository's conventions, and respect the selected access level. Repository writes must go through the application's approval flow.
-        </p>
-      </div>
-
-      {/* Repository & Branch Explorer */}
-      <div className="rounded-xl border border-zinc-800 bg-[#0b0b0b] p-3.5 space-y-3">
-        {installRepos.length > 0 && (
-          <div className="space-y-1">
-            <label className="block text-xs font-medium text-zinc-300">
-              Installation Repositories
-            </label>
-            <select
-              value={repoInput}
-              onChange={(e) => {
-                const chosen = installRepos.find(
-                  (r) => r.fullName === e.target.value,
-                );
-                setRepoInput(e.target.value);
-                if (chosen) setBranchInput(chosen.defaultBranch);
-              }}
-              className="h-9 w-full rounded-lg border border-zinc-800 bg-black px-3 text-xs text-white focus:border-zinc-700 focus:outline-none"
-            >
-              <option value="">Select repository...</option>
-              {installRepos.map((r) => (
-                <option key={r.fullName} value={r.fullName}>
-                  {r.fullName} {r.private ? '(private)' : '(public)'}
-                </option>
-              ))}
+      {activeInstallation && (
+        <section className="space-y-4 rounded-2xl border border-zinc-800 bg-[#0b0b0b] p-5">
+          <div className="flex items-center justify-between gap-3">
+            <div><h3 className="text-sm font-semibold text-zinc-100">Repository access</h3><p className="mt-1 text-xs text-zinc-500">Choose a repository and branch to use in chat.</p></div>
+            <ShieldCheck className="h-4 w-4 text-zinc-500" />
+          </div>
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-zinc-400">Repository</label>
+            <select value={repo} onChange={(event) => void chooseRepository(event.target.value)} className="h-10 w-full rounded-xl border border-zinc-800 bg-black px-3 text-sm text-zinc-100 outline-none focus:border-zinc-600">
+              <option value="">Choose a repository</option>
+              {repositories.map((item) => <option key={item.fullName} value={item.fullName}>{item.fullName}{item.private ? ' · Private' : ''}</option>)}
             </select>
           </div>
-        )}
-
-        <form
-          onSubmit={handleLoadRepoTree}
-          className="grid grid-cols-1 gap-2 sm:grid-cols-12"
-        >
-          <input
-            type="text"
-            value={repoInput}
-            onChange={(e) => setRepoInput(e.target.value)}
-            placeholder="owner/repo (e.g. blinkzdlfx-cell/brilina-forge-ai-1)"
-            aria-label="GitHub repository owner and name"
-            className="h-9 rounded-lg border border-zinc-800 bg-black px-3 text-sm text-white placeholder:text-zinc-500 focus:border-zinc-700 focus:outline-none sm:col-span-6"
-          />
-          <div className="relative sm:col-span-3">
-            <GitBranch className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-zinc-500" />
-            {branches.length > 0 ? (
-              <select
-                value={branchInput}
-                onChange={(e) => setBranchInput(e.target.value)}
-                aria-label="GitHub branch"
-                className="h-9 w-full rounded-lg border border-zinc-800 bg-black pl-8 pr-2 text-sm text-white focus:border-zinc-700 focus:outline-none"
-              >
-                {branches.map((b) => (
-                  <option key={b} value={b}>
-                    {b}
-                  </option>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_auto]">
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-zinc-400">Branch</label>
+              <div className="relative">
+                <GitBranch className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-zinc-500" />
+                <select value={branch} onChange={(event) => { setBranch(event.target.value); onUpdateConfig({ ...config, branch: event.target.value }); }} className="h-10 w-full rounded-xl border border-zinc-800 bg-black pl-9 pr-3 text-sm text-zinc-100 outline-none focus:border-zinc-600">
+                  {(branches.length ? branches : [branch || 'main']).map((item) => <option key={item} value={item}>{item}</option>)}
+                </select>
+              </div>
+            </div>
+            <div className="flex items-end"><Button type="button" variant="secondary" onClick={() => void loadRepository()} disabled={!repo || loading} className="h-10 gap-2"><RefreshCw className={cn('h-3.5 w-3.5', loading && 'animate-spin')} /> Load repository</Button></div>
+          </div>
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-zinc-400">Assistant access</label>
+            <select value={config.accessMode} onChange={(event) => onUpdateConfig({ ...config, accessMode: event.target.value as GitHubPermissionLevel })} className="h-10 w-full rounded-xl border border-zinc-800 bg-black px-3 text-sm text-zinc-100 outline-none focus:border-zinc-600">
+              {ACCESS_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label} — {option.description}</option>)}
+            </select>
+            <p className="text-[11px] leading-relaxed text-zinc-500">Brilina never writes to the default branch. For write access, it must show you the proposed changes first and wait for your explicit approval.</p>
+          </div>
+          {files.length > 0 && (
+            <div className="space-y-2 border-t border-zinc-800 pt-4">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-zinc-300">Repository files <span className="ml-1 text-zinc-500">{files.length}</span></p>
+                <div className="relative w-44"><Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-zinc-500" /><input value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="Find a file…" className="h-8 w-full rounded-lg border border-zinc-800 bg-black pl-8 pr-2 text-xs text-zinc-100 outline-none focus:border-zinc-600" /></div>
+              </div>
+              <div className="max-h-72 space-y-1 overflow-y-auto">
+                {visibleFiles.map((file) => (
+                  <div key={file.path} className="group flex items-center gap-2 rounded-lg px-2 py-2 hover:bg-zinc-900">
+                    {file.path.includes('/') ? <Folder className="h-3.5 w-3.5 shrink-0 text-zinc-500" /> : <FileCode2 className="h-3.5 w-3.5 shrink-0 text-zinc-500" />}
+                    <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-zinc-300">{file.path}</span>
+                    <button type="button" onClick={() => void openFile(file.path, 'attach')} disabled={busy !== null} className="rounded-md px-2 py-1 text-[10px] text-zinc-500 hover:bg-zinc-800 hover:text-white">{busy === file.path ? 'Reading…' : 'Use in chat'}</button>
+                    <button type="button" onClick={() => void openFile(file.path, 'knowledge')} disabled={busy !== null} className="rounded-md px-2 py-1 text-[10px] text-zinc-500 hover:bg-zinc-800 hover:text-white">Save to knowledge</button>
+                  </div>
                 ))}
-              </select>
-            ) : (
-              <input
-                type="text"
-                value={branchInput}
-                onChange={(e) => setBranchInput(e.target.value)}
-                placeholder="main"
-                aria-label="GitHub branch"
-                className="h-9 w-full rounded-lg border border-zinc-800 bg-black pl-8 pr-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-zinc-700 focus:outline-none"
-              />
-            )}
-          </div>
-          <Button
-            type="submit"
-            size="sm"
-            disabled={loadingTree || !repoInput.trim()}
-            className="h-9 gap-1.5 sm:col-span-3"
-          >
-            {loadingTree ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Search className="h-3.5 w-3.5" />
-            )}
-            <span>Load Repo</span>
-          </Button>
-        </form>
-
-        {/* Permission Level Selector */}
-        <div className="space-y-2 pt-1">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-zinc-300">
-              GitHub access level
-            </span>
-            <span className="text-[11px] text-amber-400 flex items-center gap-1">
-              <ShieldAlert className="h-3 w-3" />
-              <span>Default branch protected</span>
-            </span>
-          </div>
-          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-            {PERMISSION_LEVELS.map((lvl) => (
-              <button
-                key={lvl.id}
-                type="button"
-                onClick={() => onUpdateConfig({ ...config, accessMode: lvl.id })}
-                className={cn(
-                  'rounded-lg border p-2.5 text-left transition-colors cursor-pointer',
-                  config.accessMode === lvl.id
-                    ? 'border-[#2f7bff] bg-[#2f7bff]/10'
-                    : 'border-zinc-800 bg-black hover:border-zinc-700',
-                )}
-              >
-                <p className="text-xs font-medium text-white">{lvl.label}</p>
-                <p className="mt-0.5 text-[11px] text-zinc-400">
-                  {lvl.description}
-                </p>
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {statusMessage && (
-        <p className="text-xs text-emerald-400">{statusMessage}</p>
-      )}
-      {error && <p className="text-xs text-red-400">{error}</p>}
-
-      {/* File Tree Explorer */}
-      {treeFiles.length > 0 && (
-        <div className="rounded-xl border border-zinc-800 bg-[#0b0b0b] p-3.5 space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-xs font-medium text-zinc-300">
-              Repository Files ({treeFiles.length})
-            </p>
-            <input
-              type="search"
-              value={fileFilter}
-              onChange={(e) => setFileFilter(e.target.value)}
-              placeholder="Filter paths..."
-              aria-label="Filter repository files"
-              className="h-7 w-44 rounded-lg border border-zinc-800 bg-black px-2.5 text-xs text-white placeholder:text-zinc-500 focus:border-zinc-700 focus:outline-none"
-            />
-          </div>
-
-          <ul className="max-h-48 overflow-y-auto divide-y divide-zinc-900 rounded-lg border border-zinc-800 bg-black">
-            {filteredFiles.map((item) => (
-              <li
-                key={item.path}
-                className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs"
-              >
-                <span className="flex min-w-0 items-center gap-2 font-mono text-zinc-300">
-                  <FileCode2 className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
-                  <span className="truncate">{item.path}</span>
-                </span>
-                <div className="flex shrink-0 items-center gap-1">
-                  <button
-                    type="button"
-                    disabled={busyPath !== null}
-                    onClick={() => handleAttachOrIndexFile(item.path, 'attach')}
-                    className="inline-flex items-center gap-1 rounded-md border border-zinc-800 px-2 py-0.5 text-[11px] text-zinc-200 hover:bg-zinc-800 cursor-pointer disabled:opacity-50"
-                  >
-                    {busyPath === `attach:${item.path}` ? (
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                    ) : (
-                      <Plus className="h-3 w-3" />
-                    )}
-                    <span>Attach</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busyPath !== null}
-                    onClick={() => handleAttachOrIndexFile(item.path, 'index')}
-                    className="inline-flex items-center gap-1 rounded-md border border-zinc-800 px-2 py-0.5 text-[11px] text-[#5b9bff] hover:bg-zinc-800 cursor-pointer disabled:opacity-50"
-                  >
-                    {busyPath === `index:${item.path}` ? (
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                    ) : (
-                      <Database className="h-3 w-3" />
-                    )}
-                    <span>Add to knowledge</span>
-                  </button>
-                </div>
-              </li>
-            ))}
-          </ul>
-        </div>
+                {visibleFiles.length === 0 && <p className="py-5 text-center text-xs text-zinc-500">No matching files.</p>}
+              </div>
+            </div>
+          )}
+        </section>
       )}
 
+      {error && <p role="alert" className="rounded-xl border border-red-900/60 bg-red-950/20 px-3 py-2 text-xs text-red-300">{error}</p>}
+      {notice && <p role="status" className="rounded-xl border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs text-zinc-300">{notice}</p>}
     </div>
   );
 }
