@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Check, ChevronDown, ExternalLink, FileCode2, Folder, FolderGit2,
+  Check, ExternalLink, FileCode2, Folder, FolderGit2,
   GitBranch, Loader2, Plus, RefreshCw, Search, ShieldCheck, Unplug,
 } from 'lucide-react';
 import {
