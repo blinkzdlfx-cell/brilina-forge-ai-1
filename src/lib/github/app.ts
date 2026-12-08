@@ -299,6 +299,113 @@ export async function listRepositoryBranches(params: {
   return data.map((b) => b.name || '').filter(Boolean);
 }
 
+export async function getRepositoryMetadata(params: {
+  repo: string;
+  installationId?: number;
+  env?: GitHubAppEnv;
+}): Promise<{
+  fullName: string;
+  description: string;
+  defaultBranch: string;
+  visibility: string;
+  language: string | null;
+  htmlUrl: string;
+  stars: number;
+  updatedAt: string;
+}> {
+  const parsed = parseSafeGitHubRepo(params.repo);
+  if (!parsed) throw new Error('Invalid GitHub repository format. Use owner/repo.');
+  const token = params.installationId
+    ? await getInstallationAccessToken(params.installationId, params.env)
+    : undefined;
+  const res = await fetch(
+    `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}`,
+    { headers: githubApiHeaders(token) },
+  );
+  if (!res.ok) throw new Error(`GitHub repository lookup failed (${res.status}).`);
+  const data = await res.json() as {
+    full_name?: string; description?: string | null; default_branch?: string;
+    visibility?: string; language?: string | null; html_url?: string;
+    stargazers_count?: number; updated_at?: string;
+  };
+  return {
+    fullName: data.full_name || `${parsed.owner}/${parsed.repo}`,
+    description: data.description || '',
+    defaultBranch: data.default_branch || 'main',
+    visibility: data.visibility || 'public',
+    language: data.language || null,
+    htmlUrl: data.html_url || `https://github.com/${parsed.owner}/${parsed.repo}`,
+    stars: data.stargazers_count || 0,
+    updatedAt: data.updated_at || '',
+  };
+}
+
+export async function searchRepositoryCode(params: {
+  repo: string;
+  query: string;
+  installationId?: number;
+  env?: GitHubAppEnv;
+}): Promise<Array<{ path: string; url: string; repository: string; score: number }>> {
+  const parsed = parseSafeGitHubRepo(params.repo);
+  if (!parsed) throw new Error('Invalid GitHub repository format. Use owner/repo.');
+  const query = params.query.trim();
+  if (!query) throw new Error('A code search query is required.');
+  const token = params.installationId
+    ? await getInstallationAccessToken(params.installationId, params.env)
+    : undefined;
+  const q = `${query} repo:${parsed.owner}/${parsed.repo}`;
+  const res = await fetch(
+    `https://api.github.com/search/code?q=${encodeURIComponent(q)}&per_page=10`,
+    { headers: { ...githubApiHeaders(token), Accept: 'application/vnd.github.text-match+json' } },
+  );
+  if (!res.ok) {
+    const message = await res.text().catch(() => '');
+    throw new Error(`GitHub code search failed (${res.status}): ${message.slice(0, 180)}`);
+  }
+  const data = await res.json() as {
+    items?: Array<{ path?: string; html_url?: string; repository?: { full_name?: string }; score?: number }>;
+  };
+  return (data.items || []).map((item) => ({
+    path: item.path || '',
+    url: item.html_url || '',
+    repository: item.repository?.full_name || `${parsed.owner}/${parsed.repo}`,
+    score: item.score || 0,
+  })).filter((item) => item.path);
+}
+
+export async function listRepositoryCommits(params: {
+  repo: string;
+  branch?: string;
+  limit?: number;
+  installationId?: number;
+  env?: GitHubAppEnv;
+}): Promise<Array<{ sha: string; message: string; author: string; date: string; url: string }>> {
+  const parsed = parseSafeGitHubRepo(params.repo);
+  if (!parsed) throw new Error('Invalid GitHub repository format. Use owner/repo.');
+  const token = params.installationId
+    ? await getInstallationAccessToken(params.installationId, params.env)
+    : undefined;
+  const query = new URLSearchParams({
+    sha: params.branch || 'main',
+    per_page: String(Math.min(20, Math.max(1, params.limit || 10))),
+  });
+  const res = await fetch(
+    `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/commits?${query}`,
+    { headers: githubApiHeaders(token) },
+  );
+  if (!res.ok) throw new Error(`GitHub commit history failed (${res.status}).`);
+  const data = await res.json() as Array<{
+    sha?: string; html_url?: string; commit?: { message?: string; author?: { name?: string; date?: string } };
+  }>;
+  return data.map((item) => ({
+    sha: item.sha || '',
+    message: (item.commit?.message || '').split('\\n')[0],
+    author: item.commit?.author?.name || 'Unknown',
+    date: item.commit?.author?.date || '',
+    url: item.html_url || '',
+  })).filter((item) => item.sha);
+}
+
 export async function getRepositoryTree(params: {
   repo: string;
   branch?: string;
