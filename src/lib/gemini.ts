@@ -139,6 +139,7 @@ export interface HealthStatus {
     configured: boolean;
     appSlug?: string;
     webhookConfigured: boolean;
+    oauthConfigured?: boolean;
     installUrl?: string;
   };
   providers: Record<AIProviderId, boolean>;
