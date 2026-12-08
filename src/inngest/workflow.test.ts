@@ -67,9 +67,8 @@ test('Protected routes enforce strict Supabase authentication', async () => {
       body: JSON.stringify({ provider: 'groq', apiKey: 'gsk_1234567890' }),
     },
     {
-      method: 'POST',
+      method: 'GET',
       path: '/api/github/app/installations',
-      body: JSON.stringify({ installationId: 12345 }),
     },
   ];
 
