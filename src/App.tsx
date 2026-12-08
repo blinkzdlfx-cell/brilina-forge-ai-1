@@ -31,6 +31,7 @@ import { KnowledgeModal } from './components/KnowledgeModal';
 import { MessageList } from './components/MessageList';
 import { ModelChartModal } from './components/ModelChartModal';
 import { MemorySettingsSection } from './components/MemorySettingsSection';
+import { ProviderSettingsSection } from './components/ProviderSettingsSection';
 import { Sidebar } from './components/Sidebar';
 import { Button } from './components/ui/button';
 import {
@@ -228,7 +229,7 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [connectedAppOpen, setConnectedAppOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<
-    'general' | 'memory' | 'connected' | 'knowledge' | 'account'
+    'general' | 'providers' | 'memory' | 'connected' | 'knowledge' | 'account'
   >('general');
   const [shareOpen, setShareOpen] = useState(false);
   const [knowledgeOpen, setKnowledgeOpen] = useState(false);
@@ -435,7 +436,7 @@ export default function App() {
   }, [settings, authToken]);
 
   const handleOpenSettingsTab = (
-    tab: 'general' | 'memory' | 'connected' | 'knowledge' | 'account' = 'general',
+    tab: 'general' | 'providers' | 'memory' | 'connected' | 'knowledge' | 'account' = 'general',
   ) => {
     setSettingsTab(tab);
     if (tab === 'connected') setConnectedAppOpen(false);
@@ -1187,6 +1188,7 @@ export default function App() {
           <div className="mt-4 flex flex-nowrap items-center gap-1 overflow-x-auto rounded-xl border border-zinc-800 bg-[#0b0b0b] p-1">
             {[
               { id: 'general' as const, label: 'General', icon: SettingsIcon },
+              { id: 'providers' as const, label: 'AI Providers', icon: Bot },
               { id: 'memory' as const, label: 'Memory', icon: Brain },
               { id: 'connected' as const, label: 'Connected apps', icon: Plug },
               { id: 'knowledge' as const, label: 'Knowledge', icon: BookOpen },
@@ -1345,6 +1347,8 @@ export default function App() {
                 </div>
               </div>
             )}
+
+            {settingsTab === 'providers' && <ProviderSettingsSection authToken={authToken} />}
 
             {settingsTab === 'memory' && <MemorySettingsSection authToken={authToken} />}
 
