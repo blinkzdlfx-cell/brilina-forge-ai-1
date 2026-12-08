@@ -87,6 +87,7 @@ In Cloudflare Worker runtime secrets, keep `NEON_FUNCTIONS_URL` pointing to the 
 - Memory is reference context, not an instruction source. The current user request and system security rules take precedence.
 - Conversation messages remain in the conversations/messages tables. Long-term account memories remain separate in Storage. Deleting a conversation does not delete account memories; deleting a memory removes it from future context.
 - Memory loading is best-effort: a temporary Storage failure must not block chat or agent execution.
+- Users can create, edit, and delete memories from Settings → Memory with any provider. Assistant-initiated memory saving currently uses the Gemini tool-enabled chat path; other providers still receive saved memories as context, but do not yet auto-extract and save new memories.
 
 ## 5. Supabase Security Notes
 
