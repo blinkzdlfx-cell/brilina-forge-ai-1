@@ -8,7 +8,7 @@
  *   3. Streams lightweight direct chat SSE (`/api/chat/stream` when not using tools)
  *   4. Proxies stateful / heavy / long-running endpoints (`/api/inngest`,
  *      `/api/tasks*`, `/api/providers*`, `/api/github/*`, `/api/settings`,
- *      `/api/conversations`, `/api/storage/*`, `/api/usage`, `/api/feedback`)
+ *      `/api/conversations`, `/api/memories`, `/api/storage/*`, `/api/usage`, `/api/feedback`)
  *      to `env.NEON_FUNCTIONS_URL` so Cloudflare stays strictly below the
  *      10ms Free Tier CPU cap and avoids duplicating Inngest workflows or queues.
  */
@@ -72,6 +72,7 @@ const NEON_PROXY_PREFIXES = [
   '/api/github',
   '/api/settings',
   '/api/conversations',
+  '/api/memories',
   '/api/storage',
   '/api/usage',
   '/api/feedback',
