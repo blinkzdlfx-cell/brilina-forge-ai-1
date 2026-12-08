@@ -53,7 +53,7 @@ export function ProviderSettingsSection({ authToken }: { authToken: string | nul
 
   const verify = async (provider: AIProviderId) => {
     const apiKey = keys[provider]?.trim() || '';
-    const accountId = accountIds[provider]?.trim() || '';
+    const accountId = accountIds[provider]?.trim() || providers.find((entry) => entry.provider === provider)?.accountId || '';
     if (!apiKey) {
       setError('Enter your API key before verifying it.');
       return;
@@ -95,7 +95,7 @@ export function ProviderSettingsSection({ authToken }: { authToken: string | nul
       await saveByokProviderKey(authToken, {
         provider,
         apiKey: keys[provider].trim(),
-        accountId: accountIds[provider]?.trim() || undefined,
+        accountId: accountIds[provider]?.trim() || providers.find((entry) => entry.provider === provider)?.accountId || undefined,
       });
       setKeys((current) => ({ ...current, [provider]: '' }));
       setVerification((current) => ({ ...current, [provider]: { valid: false, message: '' } }));
