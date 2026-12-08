@@ -41,6 +41,10 @@ import { isEncryptionConfigured } from '../lib/crypto/keyVault';
 import {
   getGitHubAppStatus,
   getRepositoryFile,
+  getRepositoryMetadata,
+  listRepositoryCommits,
+  searchRepositoryCode,
+  commitFilesAndOptionalPullRequest,
   getRepositoryTree,
   isGitHubAppConfigured,
   listInstallationMetadata,
@@ -172,6 +176,79 @@ const AGENT_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
         reason: { type: Type.STRING, description: 'Brief reason this information is useful to remember.' },
       },
       required: ['content', 'reason'],
+    },
+  },
+  {
+    name: 'search_github_code',
+    description: 'Search code contents in the connected GitHub repository using GitHub code search. Use for symbol names, error messages, implementation patterns, or code fragments.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        repo: { type: Type.STRING, description: 'Repository in owner/repo format; defaults to connected repository.' },
+        query: { type: Type.STRING, description: 'Code search terms or exact symbol.' },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'fetch_github_repository',
+    description: 'Fetch repository metadata including description, visibility, default branch, language, stars, and last update.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: { repo: { type: Type.STRING, description: 'Repository in owner/repo format.' } },
+      required: ['repo'],
+    },
+  },
+  {
+    name: 'list_github_directory',
+    description: 'List files and folders in a repository directory. Use an empty path for the repository root.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        repo: { type: Type.STRING, description: 'Repository in owner/repo format.' },
+        path: { type: Type.STRING, description: 'Directory path relative to repository root; empty for root.' },
+        branch: { type: Type.STRING, description: 'Branch to inspect.' },
+      },
+      required: ['repo'],
+    },
+  },
+  {
+    name: 'list_github_commits',
+    description: 'Read recent commit history for a repository branch.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        repo: { type: Type.STRING, description: 'Repository in owner/repo format.' },
+        branch: { type: Type.STRING, description: 'Branch name.' },
+        limit: { type: Type.NUMBER, description: 'Number of commits, maximum 20.' },
+      },
+      required: ['repo'],
+    },
+  },
+  {
+    name: 'write_github_files',
+    description: 'Write one or more reviewed file changes to a new or existing non-default working branch. NEVER call until you have shown the proposed changes/diff to the user and their latest message explicitly says: "approve the proposed GitHub changes". Requires the connected account write permission and a branch-commit or pull-request access mode. Never write to the default branch.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        repo: { type: Type.STRING, description: 'Repository in owner/repo format.' },
+        targetBranch: { type: Type.STRING, description: 'Non-default working branch.' },
+        commitMessage: { type: Type.STRING, description: 'Commit message.' },
+        files: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              path: { type: Type.STRING, description: 'Repository-relative file path.' },
+              content: { type: Type.STRING, description: 'Complete UTF-8 file content.' },
+            },
+            required: ['path', 'content'],
+          },
+        },
+        prTitle: { type: Type.STRING, description: 'Optional pull request title.' },
+        prBody: { type: Type.STRING, description: 'Optional pull request description.' },
+      },
+      required: ['repo', 'targetBranch', 'commitMessage', 'files'],
     },
   },
   {
@@ -1679,6 +1756,103 @@ export async function handleApiRequest(request: Request): Promise<Response> {
                   const msg = memoryErr instanceof Error ? memoryErr.message : 'Memory save failed.';
                   resultPayload = { error: msg };
                   summary = `Memory was not saved: ${msg}`;
+                }
+              } else if (fc.name === 'fetch_github_repository') {
+                const targetRepo = String(fc.args?.repo || body?.githubConfig?.repo || '');
+                try {
+                  const installationId = await resolveUserInstallationId(user?.userId, body?.githubConfig?.installationId);
+                  const repository = await getRepositoryMetadata({ repo: targetRepo, installationId });
+                  resultPayload = repository;
+                  summary = `Fetched repository details for ${repository.fullName}.`;
+                } catch (err) {
+                  const msg = err instanceof Error ? err.message : 'Repository lookup failed.';
+                  resultPayload = { error: msg };
+                  summary = `Repository lookup failed: ${msg}`;
+                }
+              } else if (fc.name === 'search_github_code') {
+                const targetRepo = String(fc.args?.repo || body?.githubConfig?.repo || '');
+                const query = String(fc.args?.query || '').trim();
+                try {
+                  const installationId = await resolveUserInstallationId(user?.userId, body?.githubConfig?.installationId);
+                  const matches = await searchRepositoryCode({ repo: targetRepo, query, installationId });
+                  resultPayload = { repo: targetRepo, query, matches };
+                  summary = `GitHub code search found ${matches.length} matching file(s) for "${query}".`;
+                } catch (err) {
+                  const msg = err instanceof Error ? err.message : 'Code search failed.';
+                  resultPayload = { error: msg };
+                  summary = `GitHub code search failed: ${msg}`;
+                }
+              } else if (fc.name === 'list_github_directory') {
+                const targetRepo = String(fc.args?.repo || body?.githubConfig?.repo || '');
+                const directory = String(fc.args?.path || '').replace(/^\\/+|\\/+$/g, '');
+                const targetBranch = String(fc.args?.branch || body?.githubConfig?.branch || 'main');
+                try {
+                  const installationId = await resolveUserInstallationId(user?.userId, body?.githubConfig?.installationId);
+                  const tree = await getRepositoryTree({ repo: targetRepo, branch: targetBranch, installationId });
+                  const prefix = directory ? `${directory}/` : '';
+                  const entries = tree.files.filter((item) => item.path.startsWith(prefix)).map((item) => {
+                    const rest = item.path.slice(prefix.length);
+                    const first = rest.split('/')[0];
+                    return rest.includes('/') ? { path: prefix + first, type: 'tree' } : item;
+                  });
+                  const unique = Array.from(new Map(entries.map((entry) => [entry.path, entry])).values()).slice(0, 80);
+                  resultPayload = { repo: targetRepo, branch: tree.branch, path: directory || '/', entries: unique };
+                  summary = `Listed ${unique.length} entries in ${directory || 'repository root'}.`;
+                } catch (err) {
+                  const msg = err instanceof Error ? err.message : 'Directory listing failed.';
+                  resultPayload = { error: msg };
+                  summary = `Directory listing failed: ${msg}`;
+                }
+              } else if (fc.name === 'list_github_commits') {
+                const targetRepo = String(fc.args?.repo || body?.githubConfig?.repo || '');
+                const branch = String(fc.args?.branch || body?.githubConfig?.branch || 'main');
+                try {
+                  const installationId = await resolveUserInstallationId(user?.userId, body?.githubConfig?.installationId);
+                  const commits = await listRepositoryCommits({ repo: targetRepo, branch, limit: Number(fc.args?.limit) || 10, installationId });
+                  resultPayload = { repo: targetRepo, branch, commits };
+                  summary = `Fetched ${commits.length} recent commits from ${targetRepo}@${branch}.`;
+                } catch (err) {
+                  const msg = err instanceof Error ? err.message : 'Commit history failed.';
+                  resultPayload = { error: msg };
+                  summary = `Commit history failed: ${msg}`;
+                }
+              } else if (fc.name === 'write_github_files') {
+                try {
+                  if (!user) throw new Error('Sign in before writing to GitHub.');
+                  const latestUserMessage = [...messages].reverse().find((message) => message.role === 'user')?.content || '';
+                  if (!/approve the proposed github changes/i.test(latestUserMessage)) {
+                    throw new Error('Write blocked. Show the complete proposed diff and ask the user to reply exactly: "approve the proposed GitHub changes".');
+                  }
+                  const permissionLevel = body?.githubConfig?.accessMode || 'read-only';
+                  if (permissionLevel !== 'branch-commit' && permissionLevel !== 'pull-request') {
+                    throw new Error('GitHub write access is not enabled. Select Branch Commit or Pull Request in Connected apps.');
+                  }
+                  const targetRepo = String(fc.args?.repo || body?.githubConfig?.repo || '');
+                  const installationId = await resolveUserInstallationId(user.userId, body?.githubConfig?.installationId);
+                  if (!installationId) throw new Error('No connected GitHub App installation is available.');
+                  const files = Array.isArray(fc.args?.files) ? fc.args.files.map((file) => ({
+                    path: String((file as Record<string, unknown>).path || ''),
+                    content: String((file as Record<string, unknown>).content || ''),
+                  })) : [];
+                  const result = await commitFilesAndOptionalPullRequest({
+                    installationId,
+                    repo: targetRepo,
+                    baseBranch: body?.githubConfig?.branch || 'main',
+                    targetBranch: String(fc.args?.targetBranch || ''),
+                    commitMessage: String(fc.args?.commitMessage || 'Update files with Brilina Forge'),
+                    permissionLevel,
+                    files,
+                    prTitle: String(fc.args?.prTitle || fc.args?.commitMessage || ''),
+                    prBody: String(fc.args?.prBody || ''),
+                  });
+                  resultPayload = result;
+                  summary = result.prUrl
+                    ? `Committed approved changes to ${result.branch} and opened ${result.prUrl}.`
+                    : `Committed approved changes to working branch ${result.branch} (${result.commitSha.slice(0, 7)}).`;
+                } catch (err) {
+                  const msg = err instanceof Error ? err.message : 'GitHub write failed.';
+                  resultPayload = { error: msg };
+                  summary = `GitHub write blocked or failed: ${msg}`;
                 }
               } else if (fc.name === 'find_github_paths') {
                 const targetRepo = String(fc.args?.repo || body?.githubConfig?.repo || '');
