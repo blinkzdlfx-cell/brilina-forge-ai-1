@@ -70,6 +70,9 @@ import {
   listProviderConfigSummaries,
   listUserConversations,
   listUserGitHubInstallations,
+  listUserMemories,
+  saveUserMemory,
+  deleteUserMemory,
   listUserTasks,
   listUserUsageSummary,
   queryUserKnowledgeChunks,
@@ -847,6 +850,48 @@ export async function handleApiRequest(request: Request): Promise<Response> {
       approvalRequired: false,
     });
     return jsonRes({ ok: true });
+  }
+
+  // --------------------------------------------------------------------------
+  // Account-backed memory documents (one private Markdown file per memory)
+  // --------------------------------------------------------------------------
+  if (pathname === '/api/memories' && method === 'GET') {
+    const user = await verifySupabaseRequestUser(request);
+    if (!user) return jsonRes({ error: 'Authentication required.' }, 401);
+    try {
+      return jsonRes({ memories: await listUserMemories(user.userId) });
+    } catch (err) {
+      return jsonRes({ error: err instanceof Error ? err.message : 'Failed loading memories.' }, 500);
+    }
+  }
+
+  if (pathname === '/api/memories' && method === 'POST') {
+    const user = await verifySupabaseRequestUser(request);
+    if (!user) return jsonRes({ error: 'Authentication required.' }, 401);
+    const body = await readJsonBody<{ content?: string }>(request);
+    try {
+      const memory = await saveUserMemory(user.userId, { content: String(body?.content || '') });
+      return jsonRes({ memory }, 201);
+    } catch (err) {
+      return jsonRes({ error: err instanceof Error ? err.message : 'Failed saving memory.' }, 400);
+    }
+  }
+
+  if (pathname.startsWith('/api/memories/') && (method === 'PUT' || method === 'DELETE')) {
+    const user = await verifySupabaseRequestUser(request);
+    if (!user) return jsonRes({ error: 'Authentication required.' }, 401);
+    const id = decodeURIComponent(pathname.slice('/api/memories/'.length));
+    try {
+      if (method === 'DELETE') {
+        await deleteUserMemory(user.userId, id);
+        return jsonRes({ ok: true });
+      }
+      const body = await readJsonBody<{ content?: string }>(request);
+      const memory = await saveUserMemory(user.userId, { id, content: String(body?.content || '') });
+      return jsonRes({ memory });
+    } catch (err) {
+      return jsonRes({ error: err instanceof Error ? err.message : 'Memory operation failed.' }, 400);
+    }
   }
 
   // --------------------------------------------------------------------------
