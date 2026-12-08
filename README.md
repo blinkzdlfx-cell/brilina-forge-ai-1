@@ -36,3 +36,30 @@
 See [`docs/DEPLOYMENT_GUIDE.md`](./docs/DEPLOYMENT_GUIDE.md) for Supabase & Neon SQL migrations, GitHub App setup, and Cloudflare + Neon deployment instructions.
 
 - **Contact**: `brilinaent@gmail.com`
+
+
+## GitHub connection and account memory
+
+### GitHub App setup
+
+Configure these server-side secrets:
+
+- `GITHUB_APP_ID`
+- `GITHUB_APP_SLUG`
+- `GITHUB_APP_PRIVATE_KEY`
+- `GITHUB_APP_CLIENT_ID`
+- `GITHUB_APP_CLIENT_SECRET`
+
+In the GitHub App registration, enable **Request user authorization (OAuth) during installation** and set the callback URL to:
+
+```
+https://YOUR_DEPLOYED_HOST/api/github/app/callback
+```
+
+Grant repository **Metadata: read** and **Contents: read and write** permissions. Grant **Pull requests: read and write** only if the pull-request workflow is required. The user authorization callback verifies that the GitHub user who authorized Brilina can access the installation before it is associated with the signed-in Brilina account. Installation access tokens remain server-side.
+
+After connecting, select the account, repository, branch, and access mode in Settings → Connected apps → GitHub. Brilina can search repository code, inspect repository metadata, list directory paths and commit history, and read files. For writes, the assistant must show the proposed changes and wait for the exact confirmation phrase **approve the proposed GitHub changes**. Writes are restricted to a non-default working branch.
+
+### Account memory storage
+
+Apply `supabase/migrations/0002_account_memory_storage.sql` to the Supabase project. It creates the private `brilina-memory` Storage bucket and user-folder RLS policies. Each saved memory is stored as an individual Markdown document under the authenticated user's folder. The UI presents editable memory text and does not expose storage filenames or Markdown metadata.
