@@ -23,6 +23,8 @@ export interface GitHubAppEnv {
   GITHUB_APP_ID?: string;
   GITHUB_APP_SLUG?: string;
   GITHUB_APP_PRIVATE_KEY?: string;
+  GITHUB_APP_CLIENT_ID?: string;
+  GITHUB_APP_CLIENT_SECRET?: string;
   GITHUB_WEBHOOK_SECRET?: string;
 }
 
@@ -30,6 +32,7 @@ export interface GitHubAppStatus {
   configured: boolean;
   appSlug?: string;
   webhookConfigured: boolean;
+  oauthConfigured: boolean;
   installUrl?: string;
 }
 
@@ -58,6 +61,7 @@ export function getGitHubAppStatus(
     configured,
     appSlug: slug,
     webhookConfigured: Boolean(env.GITHUB_WEBHOOK_SECRET?.trim()),
+    oauthConfigured: Boolean(env.GITHUB_APP_CLIENT_ID?.trim() && env.GITHUB_APP_CLIENT_SECRET?.trim()),
     installUrl: slug
       ? `https://github.com/apps/${encodeURIComponent(slug)}/installations/new`
       : undefined,
