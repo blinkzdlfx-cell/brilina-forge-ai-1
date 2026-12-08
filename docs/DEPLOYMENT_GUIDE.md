@@ -32,8 +32,9 @@ This guide covers full production setup for **Brilina Forge AI** across **Cloudf
 3. Enable **Email** provider with email verification enabled for password resets and account confirmation.
 
 ### Step B — Neon Execution & LangGraph Checkpoint Schema
-1. Open **Neon Console → SQL Editor** on your Neon Free project.
-2. Run `neon/migrations/0001_agent_execution.sql` completely to create `agent_executions`, `agent_subtasks`, `langgraph_checkpoints`, `langgraph_checkpoint_writes`, and `execution_logs`.
+1. Apply `neon/migrations/0001_agent_execution.sql` once to the Neon project's `brilina_forge` database. It creates `agent_executions`, `agent_subtasks`, `langgraph_checkpoints`, `langgraph_checkpoint_writes`, and `execution_logs`.
+2. Create a restricted `read_write` Postgres role scoped to the `public` schema and use its connection string as `NEON_DATABASE_URL` in local/Cloudflare runtimes. Do not use the owner role for application traffic.
+3. Neon Functions provide `DATABASE_URL` automatically; the execution store uses it when `NEON_DATABASE_URL` is not explicitly set.
 
 ---
 
@@ -88,7 +89,7 @@ openssl rand -hex 32
    ```bash
    npm run build
    ```
-2. Deploy `neon/functions/api.ts` as your Node 24 Neon Functions Web Fetch endpoint and copy its HTTPS URL into `NEON_FUNCTIONS_URL`.
+2. Deploy `neon/functions/api.ts` as the Node 24 Neon Functions Web Fetch endpoint. Configure the required server-side Supabase, provider, encryption, GitHub, and Inngest secrets on the Function. Neon injects `DATABASE_URL` automatically. Copy the Function HTTPS URL into Cloudflare's `NEON_FUNCTIONS_URL` binding.
 3. Copy `wrangler.toml.example` to `wrangler.toml`, configure Cloudflare secrets (`wrangler secret put ...`), set `NEON_FUNCTIONS_URL` in `[vars]` or secrets, and deploy:
    ```bash
    npx wrangler deploy
