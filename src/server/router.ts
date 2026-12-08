@@ -162,6 +162,19 @@ const AGENT_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
     },
   },
   {
+    name: 'save_user_memory',
+    description:
+      'Save one durable, non-sensitive fact or preference that will materially improve future conversations. Use this sparingly: save explicit remember requests, stable preferences, ongoing project decisions, or recurring constraints. Do not save transient details, secrets, credentials, financial account identifiers, or sensitive personal information. If an existing memory already covers the same fact, do not create a duplicate.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        content: { type: Type.STRING, description: 'A concise, self-contained memory written in plain language.' },
+        reason: { type: Type.STRING, description: 'Brief reason this information is useful to remember.' },
+      },
+      required: ['content', 'reason'],
+    },
+  },
+  {
     name: 'inspect_github_file',
     description:
       'Read a source file from the connected GitHub repository (or a specified public owner/repo) to ground coding answers.',
@@ -1643,6 +1656,29 @@ export async function handleApiRequest(request: Request): Promise<Response> {
                       ragErr instanceof Error ? ragErr.message : 'Search failed',
                   };
                   summary = `Knowledge search failed`;
+                }
+              } else if (fc.name === 'save_user_memory') {
+                const memoryText = String(fc.args?.content || '').trim();
+                const reason = String(fc.args?.reason || '').trim();
+                try {
+                  if (!user) throw new Error('Sign in to save account memories.');
+                  if (!memoryText || !reason) throw new Error('Memory content and reason are required.');
+                  const existing = await listUserMemories(user.userId);
+                  const duplicate = existing.find((item) =>
+                    item.content.toLowerCase().trim() === memoryText.toLowerCase(),
+                  );
+                  if (duplicate) {
+                    resultPayload = { saved: false, duplicate: true, memory: duplicate };
+                    summary = 'This information is already saved in memory; no duplicate was created.';
+                  } else {
+                    const memory = await saveUserMemory(user.userId, { content: memoryText });
+                    resultPayload = { saved: true, memory: { id: memory.id, content: memory.content } };
+                    summary = 'Saved a memory to the user’s account. The user can review or delete it in Settings → Memory.';
+                  }
+                } catch (memoryErr) {
+                  const msg = memoryErr instanceof Error ? memoryErr.message : 'Memory save failed.';
+                  resultPayload = { error: msg };
+                  summary = `Memory was not saved: ${msg}`;
                 }
               } else if (fc.name === 'find_github_paths') {
                 const targetRepo = String(fc.args?.repo || body?.githubConfig?.repo || '');
