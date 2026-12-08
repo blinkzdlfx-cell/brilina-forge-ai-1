@@ -1840,7 +1840,7 @@ export async function handleApiRequest(request: Request): Promise<Response> {
                 }
               } else if (fc.name === 'list_github_directory') {
                 const targetRepo = String(fc.args?.repo || body?.githubConfig?.repo || '');
-                const directory = String(fc.args?.path || '').replace(/^\\/+|\\/+$/g, '');
+                const directory = String(fc.args?.path || '').replace(/^\/+|\/+$/g, '');
                 const targetBranch = String(fc.args?.branch || body?.githubConfig?.branch || 'main');
                 try {
                   const installationId = await resolveUserInstallationId(user?.userId, body?.githubConfig?.installationId);
