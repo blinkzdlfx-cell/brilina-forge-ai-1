@@ -919,7 +919,7 @@ export async function saveUserMemory(
   const { error } = await admin.storage
     .from(MEMORY_BUCKET)
     .upload(`${userId}/${id}.md`, serializeMemoryMarkdown(memory), {
-      contentType: 'text/markdown; charset=utf-8',
+      contentType: 'text/markdown',
       upsert: true,
     });
   if (error) throw new Error(error.message);
