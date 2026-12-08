@@ -123,7 +123,9 @@ export interface NeonExecutionStore {
 export function isNeonDatabaseConfigured(
   env: Record<string, string | undefined> = process.env,
 ): boolean {
-  return Boolean(env.NEON_DATABASE_URL?.trim());
+  // Neon Functions inject DATABASE_URL automatically. Cloudflare and local
+  // runtimes use the explicit NEON_DATABASE_URL binding.
+  return Boolean(env.NEON_DATABASE_URL?.trim() || env.DATABASE_URL?.trim());
 }
 
 export class SqlNeonExecutionStore implements NeonExecutionStore {
@@ -429,7 +431,7 @@ export class SqlNeonExecutionStore implements NeonExecutionStore {
 
 /**
  * In-memory implementation strictly for automated tests and local fallback when
- * `NEON_DATABASE_URL` is not configured.
+ * `NEON_DATABASE_URL` / `DATABASE_URL` is not configured.
  */
 export class InMemoryNeonExecutionStore implements NeonExecutionStore {
   readonly isDurablePostgres = false;
@@ -628,7 +630,7 @@ let cachedStore: NeonExecutionStore | null = null;
 export function getNeonExecutionStore(
   env: Record<string, string | undefined> = process.env,
 ): NeonExecutionStore {
-  const url = env.NEON_DATABASE_URL?.trim() || '';
+  const url = env.NEON_DATABASE_URL?.trim() || env.DATABASE_URL?.trim() || '';
   if (url) {
     if (!cachedStore || cachedNeonUrl !== url || !cachedStore.isDurablePostgres) {
       cachedNeonUrl = url;
