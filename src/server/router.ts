@@ -985,6 +985,96 @@ export async function handleApiRequest(request: Request): Promise<Response> {
   }
 
   // --------------------------------------------------------------------------
+  // GitHub App OAuth-backed installation flow
+  // --------------------------------------------------------------------------
+  if (pathname === '/api/github/app/install-state' && method === 'POST') {
+    const user = await verifySupabaseRequestUser(request);
+    if (!user) return jsonRes({ error: 'Authentication required.' }, 401);
+    const clientSecret = process.env.GITHUB_APP_CLIENT_SECRET?.trim();
+    if (!process.env.GITHUB_APP_CLIENT_ID?.trim() || !clientSecret) {
+      return jsonRes({ error: 'GitHub App user authorization is not configured.' }, 503);
+    }
+    const payload = Buffer.from(JSON.stringify({
+      userId: user.userId,
+      expiresAt: Date.now() + 10 * 60 * 1000,
+      nonce: crypto.randomBytes(18).toString('base64url'),
+    })).toString('base64url');
+    const signature = crypto.createHmac('sha256', clientSecret).update(payload).digest('base64url');
+    return jsonRes({ state: `${payload}.${signature}` });
+  }
+
+  if (pathname === '/api/github/app/callback' && method === 'GET') {
+    const code = url.searchParams.get('code') || '';
+    const state = url.searchParams.get('state') || '';
+    const installationId = Number(url.searchParams.get('installation_id'));
+    const clientId = process.env.GITHUB_APP_CLIENT_ID?.trim() || '';
+    const clientSecret = process.env.GITHUB_APP_CLIENT_SECRET?.trim() || '';
+    const redirectTo = (status: 'connected' | 'error', message?: string) => {
+      const destination = new URL('/', url.origin);
+      destination.searchParams.set('github_connected', status);
+      if (message) destination.searchParams.set('github_message', message.slice(0, 180));
+      return Response.redirect(destination.toString(), 302);
+    };
+    try {
+      if (!code || !state || !clientId || !clientSecret || !Number.isSafeInteger(installationId) || installationId <= 0) {
+        return redirectTo('error', 'GitHub did not return a complete installation authorization.');
+      }
+      const [payload, signature] = state.split('.');
+      if (!payload || !signature) return redirectTo('error', 'Invalid GitHub authorization state.');
+      const expected = crypto.createHmac('sha256', clientSecret).update(payload).digest();
+      const supplied = Buffer.from(signature, 'base64url');
+      if (expected.length !== supplied.length || !crypto.timingSafeEqual(expected, supplied)) {
+        return redirectTo('error', 'GitHub authorization state could not be verified.');
+      }
+      const stateData = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+        userId?: string; expiresAt?: number;
+      };
+      if (!stateData.userId || !stateData.expiresAt || stateData.expiresAt < Date.now()) {
+        return redirectTo('error', 'GitHub authorization expired. Please try again.');
+      }
+
+      const tokenResponse = await fetch('https://github.com/login/oauth/access_token', {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ client_id: clientId, client_secret: clientSecret, code }),
+      });
+      const tokenData = await tokenResponse.json() as { access_token?: string; error_description?: string };
+      if (!tokenResponse.ok || !tokenData.access_token) {
+        throw new Error(tokenData.error_description || 'GitHub user authorization failed.');
+      }
+
+      const userInstallationsResponse = await fetch('https://api.github.com/user/installations?per_page=100', {
+        headers: {
+          Authorization: `Bearer ${tokenData.access_token}`,
+          Accept: 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2022-11-28',
+          'User-Agent': 'Brilina-Forge',
+        },
+      });
+      if (!userInstallationsResponse.ok) {
+        throw new Error('Could not verify which GitHub App installations belong to this GitHub user.');
+      }
+      const userInstallations = await userInstallationsResponse.json() as {
+        installations?: Array<{ id?: number; account?: { login?: string; type?: string } }>;
+      };
+      const ownedInstallation = (userInstallations.installations || []).find((item) => item.id === installationId);
+      if (!ownedInstallation) {
+        throw new Error('This GitHub installation is not associated with the GitHub account that authorized Brilina Forge.');
+      }
+      const meta = await listInstallationMetadata(installationId);
+      await upsertGitHubInstallation(stateData.userId, {
+        installationId,
+        accountLogin: meta.accountLogin || ownedInstallation.account?.login || 'GitHub account',
+        accountType: meta.accountType || ownedInstallation.account?.type || 'User',
+        permissionLevel: 'read-only',
+      });
+      return redirectTo('connected');
+    } catch (err) {
+      return redirectTo('error', err instanceof Error ? err.message : 'GitHub connection failed.');
+    }
+  }
+
+  // --------------------------------------------------------------------------
   // 9. GitHub App Routes (Installations, Repos, Branches, Tree, File)
   // --------------------------------------------------------------------------
   if (pathname === '/api/github/app/status' && method === 'GET') {
@@ -1011,40 +1101,6 @@ export async function handleApiRequest(request: Request): Promise<Response> {
       return jsonRes({ ok: true });
     } catch (err) {
       return jsonRes({ error: err instanceof Error ? err.message : 'Failed disconnecting GitHub installation.' }, 500);
-    }
-  }
-
-  if (pathname === '/api/github/app/installations' && method === 'POST') {
-    const user = await verifySupabaseRequestUser(request);
-    if (!user) return jsonRes({ error: 'Authentication required.' }, 401);
-    const body = await readJsonBody<{
-      installationId?: number;
-      selectedRepo?: string;
-      defaultBranch?: string;
-      permissionLevel?: GitHubPermissionLevel;
-    }>(request);
-
-    const installationId = Number(body?.installationId);
-    if (!Number.isInteger(installationId) || installationId <= 0) {
-      return jsonRes({ error: 'Numeric GitHub App installationId is required.' }, 400);
-    }
-
-    try {
-      const meta = await listInstallationMetadata(installationId);
-      const record = await upsertGitHubInstallation(user.userId, {
-        installationId,
-        accountLogin: meta.accountLogin,
-        accountType: meta.accountType,
-        selectedRepo: body?.selectedRepo,
-        defaultBranch: validateSafeBranch(body?.defaultBranch),
-        permissionLevel: body?.permissionLevel || 'read-only',
-      });
-      return jsonRes({ installation: record });
-    } catch (err) {
-      return jsonRes(
-        { error: err instanceof Error ? err.message : 'Failed saving GitHub App installation.' },
-        400,
-      );
     }
   }
 
