@@ -1,0 +1,58 @@
+name: Deploy Neon Function
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "neon/functions/**"
+      - "src/server/**"
+      - "src/lib/**"
+      - "src/inngest/**"
+      - "package.json"
+      - "bun.lock"
+      - ".github/workflows/deploy-neon-function.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: neon-function-main
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    name: Bundle and deploy API to Neon
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Deploy Neon Function
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+        run: |
+          if [ -z "$NEON_API_KEY" ]; then
+            echo "::error::NEON_API_KEY repository secret is missing."
+            exit 1
+          fi
+
+          npx --yes neon@latest functions deploy api \
+            --src neon/functions/api.ts \
+            --project-id noisy-moon-52829277 \
+            --branch br-polished-surf-bhw31tj1 \
+            --runtime nodejs24 \
+            --wait
