@@ -26,6 +26,7 @@ interface GitHubSettingsSectionProps {
     configured: boolean;
     appSlug?: string;
     webhookConfigured: boolean;
+    oauthConfigured?: boolean;
     installUrl?: string;
   };
   authToken: string | null;
@@ -77,12 +78,21 @@ export function GitHubSettingsSection({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authToken]);
 
-  const startInstall = () => {
-    if (!githubAppStatus?.installUrl) return;
-    const state = crypto.randomUUID();
-    sessionStorage.setItem('brilina-github-install-state', state);
-    const separator = githubAppStatus.installUrl.includes('?') ? '&' : '?';
-    window.location.assign(`${githubAppStatus.installUrl}${separator}state=${encodeURIComponent(state)}`);
+  const startInstall = async () => {
+    if (!githubAppStatus?.installUrl || !authToken) return;
+    setError(null);
+    try {
+      const response = await fetch('/api/github/app/install-state', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      const data = await response.json() as { state?: string; error?: string };
+      if (!response.ok || !data.state) throw new Error(data.error || 'Could not start GitHub authorization.');
+      const separator = githubAppStatus.installUrl.includes('?') ? '&' : '?';
+      window.location.assign(`${githubAppStatus.installUrl}${separator}state=${encodeURIComponent(data.state)}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not start GitHub authorization.');
+    }
   };
 
   const chooseInstallation = async (installation: GitHubInstallationRecord) => {
@@ -226,10 +236,13 @@ export function GitHubSettingsSection({
             <h3 className="text-sm font-semibold text-zinc-100">GitHub</h3>
             <p className="mt-1 text-sm leading-relaxed text-zinc-400">Connect your GitHub account or organization. Brilina can search repositories, inspect files and history, and prepare code changes within the permissions you grant.</p>
           </div>
-          <Button type="button" size="sm" onClick={startInstall} disabled={!githubAppStatus?.configured || !githubAppStatus.installUrl} className="shrink-0 gap-1.5">
+          <Button type="button" size="sm" onClick={startInstall} disabled={!githubAppStatus?.configured || !githubAppStatus.oauthConfigured || !githubAppStatus.installUrl} className="shrink-0 gap-1.5">
             <Plus className="h-3.5 w-3.5" /> Connect
           </Button>
         </div>
+        {githubAppStatus?.configured && !githubAppStatus.oauthConfigured && (
+          <div className="border-b border-zinc-800 px-5 py-3 text-xs text-amber-300">Configure the GitHub App Client ID and Client Secret, enable user authorization during installation, and set the callback URL to /api/github/app/callback. This is required to verify installation ownership securely.</div>
+        )}
         {!githubAppStatus?.configured && (
           <div className="border-b border-zinc-800 px-5 py-3 text-xs text-amber-300">GitHub App server credentials are not configured yet. Add the GitHub App ID, slug and private key to enable installation.</div>
         )}
