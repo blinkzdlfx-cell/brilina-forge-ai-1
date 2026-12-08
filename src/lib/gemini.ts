@@ -745,33 +745,6 @@ export async function fetchGitHubInstallations(
   return data.installations ?? [];
 }
 
-export async function linkGitHubInstallation(
-  authToken: string,
-  params: {
-    installationId: number;
-    selectedRepo?: string;
-    defaultBranch?: string;
-    permissionLevel: GitHubPermissionLevel;
-  },
-): Promise<GitHubInstallationRecord> {
-  const res = await fetch('/api/github/app/installations', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${authToken}`,
-    },
-    body: JSON.stringify(params),
-  });
-  const data = (await res.json()) as {
-    installation?: GitHubInstallationRecord;
-    error?: string;
-  };
-  if (!res.ok || !data.installation) {
-    throw new Error(data.error || 'Failed linking GitHub App installation.');
-  }
-  return data.installation;
-}
-
 export async function unlinkGitHubInstallation(
   authToken: string,
   installationId: number,
