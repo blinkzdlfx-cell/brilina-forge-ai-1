@@ -824,6 +824,122 @@ export async function deleteUserGitHubInstallation(
   if (error) throw new Error(error.message);
 }
 
+// ----------------------------------------------------------------------------
+// Account-backed Markdown memories (private Supabase Storage)
+// ----------------------------------------------------------------------------
+export interface UserMemoryDocument {
+  id: string;
+  content: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const MEMORY_BUCKET = 'brilina-memory';
+const MEMORY_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function serializeMemoryMarkdown(memory: UserMemoryDocument): string {
+  return [
+    '---',
+    `id: ${memory.id}`,
+    `created_at: ${memory.createdAt}`,
+    `updated_at: ${memory.updatedAt}`,
+    '---',
+    '',
+    memory.content.trim(),
+    '',
+  ].join('\n');
+}
+
+function parseMemoryMarkdown(
+  id: string,
+  markdown: string,
+): UserMemoryDocument | null {
+  const match = markdown.match(/^---\s*\nid:\s*([0-9a-f-]+)\s*\ncreated_at:\s*([^\n]+)\s*\nupdated_at:\s*([^\n]+)\s*\n---\s*\n([\s\S]*)$/i);
+  if (!match || match[1] !== id) return null;
+  return {
+    id,
+    createdAt: match[2].trim(),
+    updatedAt: match[3].trim(),
+    content: match[4].trim(),
+  };
+}
+
+export async function listUserMemories(
+  userId: string,
+  env: SupabaseServerEnv = process.env,
+): Promise<UserMemoryDocument[]> {
+  const admin = getSupabaseAdminClient(env);
+  if (!admin) throw new Error('Supabase server is not configured.');
+  const { data: files, error } = await admin.storage
+    .from(MEMORY_BUCKET)
+    .list(userId, { limit: 100, sortBy: { column: 'updated_at', order: 'desc' } });
+  if (error) throw new Error(error.message);
+  const memories = await Promise.all((files || [])
+    .filter((file) => file.name?.endsWith('.md'))
+    .map(async (file) => {
+      const id = file.name.slice(0, -3);
+      if (!MEMORY_ID_RE.test(id)) return null;
+      const { data, error: downloadError } = await admin.storage
+        .from(MEMORY_BUCKET)
+        .download(`${userId}/${file.name}`);
+      if (downloadError || !data) return null;
+      return parseMemoryMarkdown(id, await data.text());
+    }));
+  return memories
+    .filter((item): item is UserMemoryDocument => Boolean(item?.content))
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+export async function saveUserMemory(
+  userId: string,
+  params: { content: string; id?: string },
+  env: SupabaseServerEnv = process.env,
+): Promise<UserMemoryDocument> {
+  const admin = getSupabaseAdminClient(env);
+  if (!admin) throw new Error('Supabase server is not configured.');
+  const value = params.content.trim();
+  if (!value || value.length > 4000) {
+    throw new Error('Memory content must contain 1–4,000 characters.');
+  }
+  const id = params.id || crypto.randomUUID();
+  if (!MEMORY_ID_RE.test(id)) throw new Error('Invalid memory identifier.');
+  let createdAt = new Date().toISOString();
+  if (params.id) {
+    const existing = await listUserMemories(userId, env);
+    const current = existing.find((item) => item.id === id);
+    if (!current) throw new Error('Memory not found.');
+    createdAt = current.createdAt;
+  }
+  const memory: UserMemoryDocument = {
+    id,
+    content: value,
+    createdAt,
+    updatedAt: new Date().toISOString(),
+  };
+  const { error } = await admin.storage
+    .from(MEMORY_BUCKET)
+    .upload(`${userId}/${id}.md`, serializeMemoryMarkdown(memory), {
+      contentType: 'text/markdown; charset=utf-8',
+      upsert: true,
+    });
+  if (error) throw new Error(error.message);
+  return memory;
+}
+
+export async function deleteUserMemory(
+  userId: string,
+  id: string,
+  env: SupabaseServerEnv = process.env,
+): Promise<void> {
+  const admin = getSupabaseAdminClient(env);
+  if (!admin) throw new Error('Supabase server is not configured.');
+  if (!MEMORY_ID_RE.test(id)) throw new Error('Invalid memory identifier.');
+  const { error } = await admin.storage
+    .from(MEMORY_BUCKET)
+    .remove([`${userId}/${id}.md`]);
+  if (error) throw new Error(error.message);
+}
+
 export async function uploadUserAttachmentToStorage(
   userId: string,
   params: {
