@@ -1972,7 +1972,15 @@ export async function handleApiRequest(request: Request): Promise<Response> {
                 kind:
                   fc.name === 'search_knowledge_base'
                     ? 'vector-rag'
-                    : fc.name === 'inspect_github_file' || fc.name === 'find_github_paths'
+                    : [
+                        'inspect_github_file',
+                        'find_github_paths',
+                        'search_github_code',
+                        'fetch_github_repository',
+                        'list_github_directory',
+                        'list_github_commits',
+                        'write_github_files',
+                      ].includes(fc.name)
                       ? 'github-repo'
                       : 'agent-tool',
                 summary,
