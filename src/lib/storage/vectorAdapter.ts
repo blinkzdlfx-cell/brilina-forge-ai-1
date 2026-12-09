@@ -12,8 +12,16 @@
  * Node/Express or `env` bindings in Cloudflare Workers / Supabase Edge Functions).
  */
 
+import {
+  DEFAULT_EMBEDDING_SPACE,
+  type EmbeddingSpaceConfig,
+} from '../ai/embeddings';
 import type { AIModelId, AIProviderId, Conversation, Message } from '../types';
-import { searchKnowledgeChunks, type KnowledgeChunk } from '../vectorUtils';
+import {
+  cosineSimilarity,
+  searchKnowledgeChunks,
+  type KnowledgeChunk,
+} from '../vectorUtils';
 
 export type DbProvider = 'local' | 'neon' | 'supabase';
 
@@ -32,6 +40,10 @@ export interface VectorSearchMatch {
   chunkIndex: number;
   content: string;
   similarity: number;
+  spaceId?: string;
+  embeddingProvider?: string;
+  embeddingModel?: string;
+  embeddingDimensions?: number;
 }
 
 export interface UsageLogRecord {
@@ -50,6 +62,10 @@ export interface VectorStoreAdapter {
     topK?: number,
     minScore?: number,
     userId?: string,
+    querySpace?: Pick<
+      EmbeddingSpaceConfig,
+      'provider' | 'model' | 'modelVersion' | 'dimensions'
+    >,
   ): Promise<VectorSearchMatch[]>;
   listConversations(userId: string): Promise<Conversation[]>;
   upsertConversation(userId: string, conv: Conversation): Promise<void>;
@@ -131,19 +147,65 @@ export class NeonHttpVectorAdapter implements VectorStoreAdapter {
     if (chunks.length === 0) return 0;
 
     for (const chunk of chunks) {
-      await this.runQuery(
-        `INSERT INTO knowledge_chunks (user_id, doc_id, title, source, chunk_index, content, embedding)
-         VALUES ($1, $2, $3, $4, $5, $6, $7::vector)`,
-        [
-          userId,
-          chunk.docId,
-          chunk.title,
-          chunk.source,
-          chunk.chunkIndex,
-          chunk.content,
-          toPgVectorLiteral(chunk.embedding),
-        ],
-      );
+      const dims = chunk.embeddingDimensions ?? chunk.embedding.length;
+      const provider = chunk.embeddingProvider ?? DEFAULT_EMBEDDING_SPACE.provider;
+      const model = chunk.embeddingModel ?? DEFAULT_EMBEDDING_SPACE.model;
+      const version = chunk.embeddingVersion ?? DEFAULT_EMBEDDING_SPACE.modelVersion;
+      const spaceId =
+        chunk.spaceId ?? `${provider}:${model}:${version}:${dims}`;
+      const isActive = chunk.isActive !== false;
+
+      if (dims === 768) {
+        await this.runQuery(
+          `INSERT INTO knowledge_chunks (
+             user_id, doc_id, title, source, chunk_index, content, embedding,
+             space_id, embedding_provider, embedding_model, embedding_version,
+             embedding_dimensions, index_version, is_active
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7::vector, $8, $9, $10, $11, $12, $13, $14)`,
+          [
+            userId,
+            chunk.docId,
+            chunk.title,
+            chunk.source,
+            chunk.chunkIndex,
+            chunk.content,
+            toPgVectorLiteral(chunk.embedding),
+            spaceId,
+            provider,
+            model,
+            version,
+            dims,
+            chunk.indexVersion ?? 1,
+            isActive,
+          ],
+        );
+      } else {
+        await this.runQuery(
+          `INSERT INTO knowledge_chunks_alt (
+             user_id, space_id, doc_id, title, source, chunk_index, content,
+             embedding_provider, embedding_model, embedding_version,
+             embedding_dimensions, index_version, is_active, embedding
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::float8[])`,
+          [
+            userId,
+            spaceId,
+            chunk.docId,
+            chunk.title,
+            chunk.source,
+            chunk.chunkIndex,
+            chunk.content,
+            provider,
+            model,
+            version,
+            dims,
+            chunk.indexVersion ?? 1,
+            isActive,
+            chunk.embedding,
+          ],
+        );
+      }
     }
     return chunks.length;
   }
@@ -153,7 +215,60 @@ export class NeonHttpVectorAdapter implements VectorStoreAdapter {
     topK: number = 4,
     minScore: number = 0.25,
     userId: string = 'anonymous',
+    querySpace?: Pick<
+      EmbeddingSpaceConfig,
+      'provider' | 'model' | 'modelVersion' | 'dimensions'
+    >,
   ): Promise<VectorSearchMatch[]> {
+    const dims = querySpace?.dimensions ?? queryEmbedding.length;
+    const provider = querySpace?.provider ?? DEFAULT_EMBEDDING_SPACE.provider;
+    const model = querySpace?.model ?? DEFAULT_EMBEDDING_SPACE.model;
+
+    if (dims !== 768) {
+      const altRows = await this.runQuery<{
+        id: string;
+        doc_id: string;
+        title: string;
+        source: KnowledgeChunk['source'];
+        chunk_index: number;
+        content: string;
+        space_id: string;
+        embedding_provider: string;
+        embedding_model: string;
+        embedding_dimensions: number;
+        embedding: number[];
+      }>(
+        `SELECT id, doc_id, title, source, chunk_index, content, space_id,
+                embedding_provider, embedding_model, embedding_dimensions, embedding
+         FROM knowledge_chunks_alt
+         WHERE user_id = $1
+           AND is_active = true
+           AND embedding_provider = $2
+           AND embedding_model = $3
+           AND embedding_dimensions = $4
+         LIMIT 400`,
+        [userId, provider, model, dims],
+      );
+
+      return altRows
+        .map((r) => ({
+          id: r.id,
+          docId: r.doc_id,
+          title: r.title,
+          source: r.source,
+          chunkIndex: r.chunk_index,
+          content: r.content,
+          similarity: cosineSimilarity(queryEmbedding, r.embedding ?? []),
+          spaceId: r.space_id,
+          embeddingProvider: r.embedding_provider,
+          embeddingModel: r.embedding_model,
+          embeddingDimensions: r.embedding_dimensions,
+        }))
+        .filter((m) => m.similarity >= minScore)
+        .sort((a, b) => b.similarity - a.similarity)
+        .slice(0, topK);
+    }
+
     const rows = await this.runQuery<{
       id: string;
       doc_id: string;
@@ -162,10 +277,15 @@ export class NeonHttpVectorAdapter implements VectorStoreAdapter {
       chunk_index: number;
       content: string;
       similarity: number;
+      space_id?: string;
+      embedding_provider?: string;
+      embedding_model?: string;
+      embedding_dimensions?: number;
     }>(
-      `SELECT id, doc_id, title, source, chunk_index, content, similarity
-       FROM match_knowledge_chunks($1::vector, $2, $3, $4)`,
-      [toPgVectorLiteral(queryEmbedding), topK, minScore, userId],
+      `SELECT id, doc_id, title, source, chunk_index, content,
+              embedding_provider, embedding_model, embedding_dimensions, space_id, similarity
+       FROM match_knowledge_chunks_v2($1::vector, $2, $3, $4, $5, $6, NULL)`,
+      [toPgVectorLiteral(queryEmbedding), topK, minScore, userId, provider, model],
     );
 
     return rows.map((r) => ({
@@ -176,6 +296,10 @@ export class NeonHttpVectorAdapter implements VectorStoreAdapter {
       chunkIndex: r.chunk_index,
       content: r.content,
       similarity: Number(r.similarity),
+      spaceId: r.space_id,
+      embeddingProvider: r.embedding_provider,
+      embeddingModel: r.embedding_model,
+      embeddingDimensions: r.embedding_dimensions,
     }));
   }
 
@@ -339,25 +463,73 @@ export class SupabaseVectorAdapter implements VectorStoreAdapter {
   ): Promise<number> {
     if (chunks.length === 0) return 0;
 
-    const payload = chunks.map((chunk) => ({
-      user_id: userId,
-      doc_id: chunk.docId,
-      title: chunk.title,
-      source: chunk.source,
-      chunk_index: chunk.chunkIndex,
-      content: chunk.content,
-      embedding: toPgVectorLiteral(chunk.embedding),
-    }));
+    const primaryChunks = chunks.filter(
+      (c) => (c.embeddingDimensions ?? c.embedding.length) === 768,
+    );
+    const altChunks = chunks.filter(
+      (c) => (c.embeddingDimensions ?? c.embedding.length) !== 768,
+    );
 
-    const res = await fetch(`${this.baseUrl}/rest/v1/knowledge_chunks`, {
-      method: 'POST',
-      headers: this.headers({ Prefer: 'return=minimal' }),
-      body: JSON.stringify(payload),
-    });
+    if (primaryChunks.length > 0) {
+      const payload = primaryChunks.map((chunk) => ({
+        user_id: userId,
+        doc_id: chunk.docId,
+        title: chunk.title,
+        source: chunk.source,
+        chunk_index: chunk.chunkIndex,
+        content: chunk.content,
+        embedding: toPgVectorLiteral(chunk.embedding),
+        space_id:
+          chunk.spaceId ??
+          `${chunk.embeddingProvider ?? 'gemini'}:${chunk.embeddingModel ?? 'gemini-embedding-2'}:${chunk.embeddingVersion ?? 'v1'}:768`,
+        embedding_provider: chunk.embeddingProvider ?? 'gemini',
+        embedding_model: chunk.embeddingModel ?? 'gemini-embedding-2',
+        embedding_version: chunk.embeddingVersion ?? 'v1',
+        embedding_dimensions: 768,
+        index_version: chunk.indexVersion ?? 1,
+        is_active: chunk.isActive !== false,
+      }));
 
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      throw new Error(`Supabase insert error (${res.status}): ${errText}`);
+      const res = await fetch(`${this.baseUrl}/rest/v1/knowledge_chunks`, {
+        method: 'POST',
+        headers: this.headers({ Prefer: 'return=minimal' }),
+        body: JSON.stringify(payload),
+      });
+
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        throw new Error(`Supabase insert error (${res.status}): ${errText}`);
+      }
+    }
+
+    if (altChunks.length > 0) {
+      const altPayload = altChunks.map((chunk) => ({
+        user_id: userId,
+        space_id:
+          chunk.spaceId ??
+          `${chunk.embeddingProvider ?? 'gemini'}:${chunk.embeddingModel ?? 'gemini-embedding-2'}:${chunk.embeddingVersion ?? 'v1'}:${chunk.embeddingDimensions ?? chunk.embedding.length}`,
+        doc_id: chunk.docId,
+        title: chunk.title,
+        source: chunk.source,
+        chunk_index: chunk.chunkIndex,
+        content: chunk.content,
+        embedding_provider: chunk.embeddingProvider ?? 'gemini',
+        embedding_model: chunk.embeddingModel ?? 'gemini-embedding-2',
+        embedding_version: chunk.embeddingVersion ?? 'v1',
+        embedding_dimensions: chunk.embeddingDimensions ?? chunk.embedding.length,
+        index_version: chunk.indexVersion ?? 2,
+        is_active: chunk.isActive !== false,
+        embedding: chunk.embedding,
+      }));
+      const res = await fetch(`${this.baseUrl}/rest/v1/knowledge_chunks_alt`, {
+        method: 'POST',
+        headers: this.headers({ Prefer: 'return=minimal' }),
+        body: JSON.stringify(altPayload),
+      });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        throw new Error(`Supabase alt insert error (${res.status}): ${errText}`);
+      }
     }
 
     return chunks.length;
@@ -368,9 +540,65 @@ export class SupabaseVectorAdapter implements VectorStoreAdapter {
     topK: number = 4,
     minScore: number = 0.25,
     userId: string = 'anonymous',
+    querySpace?: Pick<
+      EmbeddingSpaceConfig,
+      'provider' | 'model' | 'modelVersion' | 'dimensions'
+    >,
   ): Promise<VectorSearchMatch[]> {
+    const dims = querySpace?.dimensions ?? queryEmbedding.length;
+    const provider = querySpace?.provider ?? DEFAULT_EMBEDDING_SPACE.provider;
+    const model = querySpace?.model ?? DEFAULT_EMBEDDING_SPACE.model;
+
+    if (dims !== 768) {
+      const qs = new URLSearchParams({
+        user_id: `eq.${userId}`,
+        is_active: 'eq.true',
+        embedding_provider: `eq.${provider}`,
+        embedding_model: `eq.${model}`,
+        embedding_dimensions: `eq.${dims}`,
+        select:
+          'id,doc_id,title,source,chunk_index,content,space_id,embedding_provider,embedding_model,embedding_dimensions,embedding',
+        limit: '400',
+      });
+      const res = await fetch(
+        `${this.baseUrl}/rest/v1/knowledge_chunks_alt?${qs.toString()}`,
+        { headers: this.headers() },
+      );
+      if (!res.ok) return [];
+      const altRows = (await res.json()) as Array<{
+        id: string;
+        doc_id: string;
+        title: string;
+        source: KnowledgeChunk['source'];
+        chunk_index: number;
+        content: string;
+        space_id: string;
+        embedding_provider: string;
+        embedding_model: string;
+        embedding_dimensions: number;
+        embedding: number[];
+      }>;
+      return altRows
+        .map((r) => ({
+          id: r.id,
+          docId: r.doc_id,
+          title: r.title,
+          source: r.source,
+          chunkIndex: r.chunk_index,
+          content: r.content,
+          similarity: cosineSimilarity(queryEmbedding, r.embedding ?? []),
+          spaceId: r.space_id,
+          embeddingProvider: r.embedding_provider,
+          embeddingModel: r.embedding_model,
+          embeddingDimensions: r.embedding_dimensions,
+        }))
+        .filter((m) => m.similarity >= minScore)
+        .sort((a, b) => b.similarity - a.similarity)
+        .slice(0, topK);
+    }
+
     const res = await fetch(
-      `${this.baseUrl}/rest/v1/rpc/match_knowledge_chunks`,
+      `${this.baseUrl}/rest/v1/rpc/match_knowledge_chunks_v2`,
       {
         method: 'POST',
         headers: this.headers(),
@@ -379,6 +607,8 @@ export class SupabaseVectorAdapter implements VectorStoreAdapter {
           match_count: topK,
           match_threshold: minScore,
           filter_user_id: userId,
+          filter_provider: provider,
+          filter_model: model,
         }),
       },
     );
@@ -396,6 +626,10 @@ export class SupabaseVectorAdapter implements VectorStoreAdapter {
       chunk_index: number;
       content: string;
       similarity: number;
+      space_id?: string;
+      embedding_provider?: string;
+      embedding_model?: string;
+      embedding_dimensions?: number;
     }>;
 
     return rows.map((r) => ({
@@ -406,6 +640,10 @@ export class SupabaseVectorAdapter implements VectorStoreAdapter {
       chunkIndex: r.chunk_index,
       content: r.content,
       similarity: Number(r.similarity),
+      spaceId: r.space_id,
+      embeddingProvider: r.embedding_provider,
+      embeddingModel: r.embedding_model,
+      embeddingDimensions: r.embedding_dimensions,
     }));
   }
 
@@ -562,17 +800,48 @@ export class InMemoryVectorAdapter implements VectorStoreAdapter {
   private conversationsByUser = new Map<string, Map<string, Conversation>>();
   private usageLogs: UsageLogRecord[] = [];
 
-  async upsertChunks(chunks: KnowledgeChunk[]): Promise<number> {
-    this.chunks.push(...chunks);
-    return chunks.length;
+  async upsertChunks(
+    chunks: KnowledgeChunk[],
+    userId: string = 'anonymous',
+  ): Promise<number> {
+    const tagged = chunks.map((c) => ({
+      ...c,
+      userId: c.userId ?? userId,
+      embeddingProvider: c.embeddingProvider ?? DEFAULT_EMBEDDING_SPACE.provider,
+      embeddingModel: c.embeddingModel ?? DEFAULT_EMBEDDING_SPACE.model,
+      embeddingVersion: c.embeddingVersion ?? DEFAULT_EMBEDDING_SPACE.modelVersion,
+      embeddingDimensions: c.embeddingDimensions ?? c.embedding.length,
+      spaceId:
+        c.spaceId ??
+        `${c.embeddingProvider ?? DEFAULT_EMBEDDING_SPACE.provider}:${c.embeddingModel ?? DEFAULT_EMBEDDING_SPACE.model}:${c.embeddingVersion ?? DEFAULT_EMBEDDING_SPACE.modelVersion}:${c.embeddingDimensions ?? c.embedding.length}`,
+      isActive: c.isActive !== false,
+    }));
+    this.chunks.push(...tagged);
+    return tagged.length;
+  }
+
+  getAllChunksForUser(userId: string): KnowledgeChunk[] {
+    return this.chunks.filter((c) => (c.userId ?? 'anonymous') === userId);
+  }
+
+  replaceChunksSnapshot(nextChunks: KnowledgeChunk[]): void {
+    this.chunks = nextChunks;
   }
 
   async querySimilar(
     queryEmbedding: number[],
     topK: number = 4,
     minScore: number = 0.25,
+    userId: string = 'anonymous',
+    querySpace?: Pick<
+      EmbeddingSpaceConfig,
+      'provider' | 'model' | 'modelVersion' | 'dimensions'
+    >,
   ): Promise<VectorSearchMatch[]> {
-    const hits = searchKnowledgeChunks(queryEmbedding, this.chunks, topK, minScore);
+    const hits = searchKnowledgeChunks(queryEmbedding, this.chunks, topK, minScore, {
+      filterUserId: userId,
+      querySpace,
+    });
     return hits.map((h) => ({
       id: h.chunk.id,
       docId: h.chunk.docId,
@@ -581,6 +850,10 @@ export class InMemoryVectorAdapter implements VectorStoreAdapter {
       chunkIndex: h.chunk.chunkIndex,
       content: h.chunk.content,
       similarity: h.score,
+      spaceId: h.chunk.spaceId,
+      embeddingProvider: h.chunk.embeddingProvider,
+      embeddingModel: h.chunk.embeddingModel,
+      embeddingDimensions: h.chunk.embeddingDimensions,
     }));
   }
 

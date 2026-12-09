@@ -13,6 +13,11 @@
 import crypto from 'crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { decryptApiKey, encryptApiKey, maskApiKeyHint } from '../crypto/keyVault';
+import {
+  resolveProviderCredentials,
+  type ResolvedProviderCredentials,
+} from '../ai/registry';
+import { redactSecrets, redactUnknown } from '../redaction';
 import type {
   AIModelId,
   AIProviderId,
@@ -462,6 +467,50 @@ export async function getUserDecryptedByokKey(
   };
 }
 
+/**
+ * Call-time server-side credential resolver for autonomous agent tasks.
+ * Verifies `(taskId, userId)` ownership first, retrieves encrypted BYOK if
+ * configured, and decrypts inside the server call boundary only.
+ */
+export async function resolveAndVerifyTaskProviderCredentials(
+  params: {
+    taskId: string;
+    userId: string;
+    provider: AIProviderId;
+    verifyTaskOwnership?: (
+      taskId: string,
+      userId: string,
+    ) => Promise<{ userId: string } | null>;
+  },
+  env: SupabaseServerEnv & Record<string, string | undefined> = process.env,
+): Promise<ResolvedProviderCredentials> {
+  if (!params.taskId?.trim() || !params.userId?.trim()) {
+    throw new Error('Task credential resolution requires authenticated taskId and userId.');
+  }
+
+  if (params.verifyTaskOwnership) {
+    const ownerRecord = await params.verifyTaskOwnership(params.taskId, params.userId);
+    if (!ownerRecord || ownerRecord.userId !== params.userId) {
+      throw new Error('Unauthorized task ownership check during credential resolution.');
+    }
+  } else if (isSupabaseServerConfigured(env)) {
+    const task = await getUserTaskById(params.userId, params.taskId, env);
+    if (!task || task.userId !== params.userId) {
+      throw new Error('Task ownership verification failed before credential resolution.');
+    }
+  }
+
+  const byok = isSupabaseServerConfigured(env)
+    ? await getUserDecryptedByokKey(params.userId, params.provider, env)
+    : null;
+
+  return resolveProviderCredentials({
+    provider: params.provider,
+    byok,
+    env,
+  });
+}
+
 // ----------------------------------------------------------------------------
 // Agent Tasks (`user_tasks` + `task_events`) & Private Realtime Broadcast
 // ----------------------------------------------------------------------------
@@ -530,6 +579,8 @@ export async function updateUserTaskStatus(
     status: AgentTaskStatus;
     currentStage: string;
     progressPercent: number;
+    provider?: AIProviderId;
+    model?: AIModelId;
     neonExecutionId?: string;
     inngestRunId?: string;
     approvalRequired?: boolean;
@@ -545,12 +596,33 @@ export async function updateUserTaskStatus(
   const admin = getSupabaseAdminClient(env);
   if (!admin) return;
 
+  const safeStage = redactSecrets(params.currentStage);
+  const safeEventMsg = redactSecrets(params.eventMessage || params.currentStage);
+  const safeResultSummary =
+    params.resultSummary !== undefined
+      ? redactSecrets(params.resultSummary)
+      : undefined;
+  const safeErrorMessage =
+    params.errorMessage !== undefined
+      ? redactSecrets(params.errorMessage)
+      : undefined;
+  const safeApprovalPayload =
+    params.approvalPayload !== undefined
+      ? redactUnknown(params.approvalPayload)
+      : undefined;
+
   const updateFields: Record<string, unknown> = {
     status: params.status,
-    current_stage: params.currentStage,
+    current_stage: safeStage,
     progress_percent: params.progressPercent,
     updated_at: new Date().toISOString(),
   };
+  if (params.provider !== undefined) {
+    updateFields.provider = params.provider;
+  }
+  if (params.model !== undefined) {
+    updateFields.model = params.model;
+  }
   if (params.neonExecutionId !== undefined) {
     updateFields.neon_execution_id = params.neonExecutionId;
   }
@@ -560,17 +632,17 @@ export async function updateUserTaskStatus(
   if (params.approvalRequired !== undefined) {
     updateFields.approval_required = params.approvalRequired;
   }
-  if (params.approvalPayload !== undefined) {
-    updateFields.approval_payload = params.approvalPayload;
+  if (safeApprovalPayload !== undefined) {
+    updateFields.approval_payload = safeApprovalPayload;
   }
   if (params.approvalDecision !== undefined) {
     updateFields.approval_decision = params.approvalDecision;
   }
-  if (params.resultSummary !== undefined) {
-    updateFields.result_summary = params.resultSummary;
+  if (safeResultSummary !== undefined) {
+    updateFields.result_summary = safeResultSummary;
   }
-  if (params.errorMessage !== undefined) {
-    updateFields.error_message = params.errorMessage;
+  if (safeErrorMessage !== undefined) {
+    updateFields.error_message = safeErrorMessage;
   }
   if (params.githubPrUrl !== undefined) {
     updateFields.github_pr_url = params.githubPrUrl;
@@ -586,8 +658,8 @@ export async function updateUserTaskStatus(
     task_id: params.taskId,
     user_id: params.userId,
     event_type: params.status,
-    stage: params.currentStage,
-    message: params.eventMessage || params.currentStage,
+    stage: safeStage,
+    message: safeEventMsg,
     payload: {
       progressPercent: params.progressPercent,
       approvalRequired: Boolean(params.approvalRequired),
@@ -599,13 +671,13 @@ export async function updateUserTaskStatus(
       taskId: params.taskId,
       userId: params.userId,
       status: params.status,
-      stage: params.currentStage,
+      stage: safeStage,
       progressPercent: params.progressPercent,
-      message: params.eventMessage || params.currentStage,
+      message: safeEventMsg,
       timestamp: new Date().toISOString(),
       approvalRequired: params.approvalRequired,
-      resultSummary: params.resultSummary,
-      errorMessage: params.errorMessage,
+      resultSummary: safeResultSummary,
+      errorMessage: safeErrorMessage,
       githubPrUrl: params.githubPrUrl,
     },
     env,
@@ -693,13 +765,17 @@ export async function publishTaskProgressEvent(
     taskId: event.taskId,
     userId: event.userId,
     status: event.status,
-    stage: event.stage,
+    stage: redactSecrets(event.stage),
     progressPercent: event.progressPercent,
-    message: event.message.slice(0, 500),
+    message: redactSecrets(event.message).slice(0, 500),
     timestamp: event.timestamp,
     approvalRequired: Boolean(event.approvalRequired),
-    resultSummary: event.resultSummary?.slice(0, 1000),
-    errorMessage: event.errorMessage?.slice(0, 500),
+    resultSummary: event.resultSummary
+      ? redactSecrets(event.resultSummary).slice(0, 1000)
+      : undefined,
+    errorMessage: event.errorMessage
+      ? redactSecrets(event.errorMessage).slice(0, 500)
+      : undefined,
     githubPrUrl: event.githubPrUrl,
   };
 
@@ -993,19 +1069,75 @@ export async function upsertUserKnowledgeChunks(
   const admin = getSupabaseAdminClient(env);
   if (!admin || chunks.length === 0) return;
 
-  const rows = chunks.map((chunk) => ({
-    id: chunk.id,
-    user_id: userId,
-    doc_id: chunk.docId,
-    title: chunk.title,
-    source: chunk.source,
-    chunk_index: chunk.chunkIndex,
-    content: chunk.content,
-    embedding: `[${chunk.embedding.map((n) => (Number.isFinite(n) ? n : 0)).join(',')}]`,
-  }));
+  const primaryChunks = chunks.filter(
+    (c) => (c.embeddingDimensions ?? c.embedding.length) === 768,
+  );
+  const altChunks = chunks.filter(
+    (c) => (c.embeddingDimensions ?? c.embedding.length) !== 768,
+  );
 
-  const { error } = await admin.from('knowledge_chunks').insert(rows);
-  if (error) throw new Error(error.message);
+  if (primaryChunks.length > 0) {
+    const rows = primaryChunks.map((chunk) => ({
+      id: chunk.id,
+      user_id: userId,
+      doc_id: chunk.docId,
+      title: chunk.title,
+      source: chunk.source,
+      chunk_index: chunk.chunkIndex,
+      content: chunk.content,
+      embedding: `[${chunk.embedding.map((n) => (Number.isFinite(n) ? n : 0)).join(',')}]`,
+      space_id:
+        chunk.spaceId ??
+        `${chunk.embeddingProvider ?? 'gemini'}:${chunk.embeddingModel ?? 'gemini-embedding-2'}:${chunk.embeddingVersion ?? 'v1'}:768`,
+      embedding_provider: chunk.embeddingProvider ?? 'gemini',
+      embedding_model: chunk.embeddingModel ?? 'gemini-embedding-2',
+      embedding_version: chunk.embeddingVersion ?? 'v1',
+      embedding_dimensions: 768,
+      index_version: chunk.indexVersion ?? 1,
+      is_active: chunk.isActive !== false,
+    }));
+
+    const { error } = await admin.from('knowledge_chunks').insert(rows);
+    if (error) {
+      // Backward-compatible fallback if migration 0004 columns haven't been applied yet
+      const legacyRows = primaryChunks.map((chunk) => ({
+        id: chunk.id,
+        user_id: userId,
+        doc_id: chunk.docId,
+        title: chunk.title,
+        source: chunk.source,
+        chunk_index: chunk.chunkIndex,
+        content: chunk.content,
+        embedding: `[${chunk.embedding.map((n) => (Number.isFinite(n) ? n : 0)).join(',')}]`,
+      }));
+      const legacyRes = await admin.from('knowledge_chunks').insert(legacyRows);
+      if (legacyRes.error) throw new Error(legacyRes.error.message);
+    }
+  }
+
+  if (altChunks.length > 0) {
+    const altRows = altChunks.map((chunk) => ({
+      id: chunk.id,
+      user_id: userId,
+      space_id:
+        chunk.spaceId ??
+        `${chunk.embeddingProvider ?? 'gemini'}:${chunk.embeddingModel ?? 'gemini-embedding-2'}:${chunk.embeddingVersion ?? 'v1'}:${chunk.embeddingDimensions ?? chunk.embedding.length}`,
+      doc_id: chunk.docId,
+      title: chunk.title,
+      source: chunk.source,
+      chunk_index: chunk.chunkIndex,
+      content: chunk.content,
+      embedding_provider: chunk.embeddingProvider ?? 'gemini',
+      embedding_model: chunk.embeddingModel ?? 'gemini-embedding-2',
+      embedding_version: chunk.embeddingVersion ?? 'v1',
+      embedding_dimensions: chunk.embeddingDimensions ?? chunk.embedding.length,
+      index_version: chunk.indexVersion ?? 2,
+      is_active: chunk.isActive !== false,
+      embedding: chunk.embedding,
+    }));
+    const { error } = await admin.from('knowledge_chunks_alt').insert(altRows);
+    if (error) throw new Error(error.message);
+  }
 }
 
 export async function queryUserKnowledgeChunks(
@@ -1014,6 +1146,12 @@ export async function queryUserKnowledgeChunks(
   topK: number = 4,
   minScore: number = 0.25,
   env: SupabaseServerEnv = process.env,
+  spaceFilter?: {
+    provider?: string;
+    model?: string;
+    dimensions?: number;
+    spaceId?: string;
+  },
 ): Promise<
   Array<{
     id: string;
@@ -1023,17 +1161,89 @@ export async function queryUserKnowledgeChunks(
     chunkIndex: number;
     content: string;
     similarity: number;
+    embeddingProvider?: string;
+    embeddingModel?: string;
+    embeddingDimensions?: number;
+    spaceId?: string;
   }>
 > {
   const admin = getSupabaseAdminClient(env);
   if (!admin) return [];
 
-  const { data, error } = await admin.rpc('match_knowledge_chunks', {
-    query_embedding: `[${queryEmbedding.map((n) => (Number.isFinite(n) ? n : 0)).join(',')}]`,
+  const dims = spaceFilter?.dimensions ?? queryEmbedding.length;
+  const provider = spaceFilter?.provider ?? 'gemini';
+  const model = spaceFilter?.model ?? 'gemini-embedding-2';
+
+  if (dims !== 768) {
+    const { data, error } = await admin
+      .from('knowledge_chunks_alt')
+      .select(
+        'id, doc_id, title, source, chunk_index, content, space_id, embedding_provider, embedding_model, embedding_dimensions, embedding',
+      )
+      .eq('user_id', userId)
+      .eq('is_active', true)
+      .eq('embedding_provider', provider)
+      .eq('embedding_model', model)
+      .eq('embedding_dimensions', dims)
+      .limit(400);
+    if (error || !Array.isArray(data)) return [];
+
+    const dotScore = (a: number[], b: number[]) => {
+      if (a.length !== b.length || a.length === 0) return 0;
+      let dot = 0;
+      let nA = 0;
+      let nB = 0;
+      for (let i = 0; i < a.length; i += 1) {
+        dot += a[i] * b[i];
+        nA += a[i] * a[i];
+        nB += b[i] * b[i];
+      }
+      const d = Math.sqrt(nA) * Math.sqrt(nB);
+      return d > 0 ? dot / d : 0;
+    };
+
+    return (data as Array<Record<string, unknown>>)
+      .map((r) => ({
+        id: String(r.id),
+        docId: String(r.doc_id),
+        title: String(r.title),
+        source: r.source as KnowledgeChunk['source'],
+        chunkIndex: Number(r.chunk_index ?? 0),
+        content: String(r.content || ''),
+        similarity: dotScore(queryEmbedding, (r.embedding as number[]) ?? []),
+        embeddingProvider: String(r.embedding_provider ?? provider),
+        embeddingModel: String(r.embedding_model ?? model),
+        embeddingDimensions: Number(r.embedding_dimensions ?? dims),
+        spaceId: String(r.space_id ?? ''),
+      }))
+      .filter((m) => m.similarity >= minScore)
+      .sort((a, b) => b.similarity - a.similarity)
+      .slice(0, topK);
+  }
+
+  const vectorLit = `[${queryEmbedding.map((n) => (Number.isFinite(n) ? n : 0)).join(',')}]`;
+  let { data, error } = await admin.rpc('match_knowledge_chunks_v2', {
+    query_embedding: vectorLit,
     match_count: topK,
     match_threshold: minScore,
     filter_user_id: userId,
+    filter_provider: provider,
+    filter_model: model,
+    filter_space_id: spaceFilter?.spaceId ?? null,
   });
+
+  if (error) {
+    // Graceful fallback to initial 0001 RPC if migration 0004 not yet applied
+    const legacy = await admin.rpc('match_knowledge_chunks', {
+      query_embedding: vectorLit,
+      match_count: topK,
+      match_threshold: minScore,
+      filter_user_id: userId,
+    });
+    data = legacy.data;
+    error = legacy.error;
+  }
+
   if (error || !Array.isArray(data)) return [];
 
   return data.map((r: Record<string, unknown>) => ({
@@ -1044,7 +1254,42 @@ export async function queryUserKnowledgeChunks(
     chunkIndex: Number(r.chunk_index ?? 0),
     content: String(r.content || ''),
     similarity: Number(r.similarity ?? 0),
+    embeddingProvider: r.embedding_provider ? String(r.embedding_provider) : 'gemini',
+    embeddingModel: r.embedding_model ? String(r.embedding_model) : 'gemini-embedding-2',
+    embeddingDimensions: r.embedding_dimensions ? Number(r.embedding_dimensions) : 768,
+    spaceId: r.space_id ? String(r.space_id) : undefined,
   }));
+}
+
+export async function listUserEmbeddingSpaces(
+  userId: string,
+  env: SupabaseServerEnv = process.env,
+): Promise<Array<Record<string, unknown>>> {
+  const admin = getSupabaseAdminClient(env);
+  if (!admin) return [];
+  const { data, error } = await admin
+    .from('embedding_spaces')
+    .select('*')
+    .eq('user_id', userId)
+    .order('created_at', { ascending: false });
+  if (error || !Array.isArray(data)) return [];
+  return data;
+}
+
+export async function listUserReindexJobs(
+  userId: string,
+  env: SupabaseServerEnv = process.env,
+): Promise<Array<Record<string, unknown>>> {
+  const admin = getSupabaseAdminClient(env);
+  if (!admin) return [];
+  const { data, error } = await admin
+    .from('knowledge_reindex_jobs')
+    .select('*')
+    .eq('user_id', userId)
+    .order('created_at', { ascending: false })
+    .limit(20);
+  if (error || !Array.isArray(data)) return [];
+  return data;
 }
 
 export async function recordUserUsage(
@@ -1054,6 +1299,10 @@ export async function recordUserUsage(
     model: AIModelId;
     promptTokens: number;
     outputTokens: number;
+    thinkingTokens?: number;
+    usageSource?: 'reported' | 'estimated' | 'unknown';
+    taskId?: string;
+    stepNode?: string;
   },
   env: SupabaseServerEnv = process.env,
 ): Promise<void> {
@@ -1066,6 +1315,10 @@ export async function recordUserUsage(
     model: entry.model,
     prompt_tokens: entry.promptTokens,
     output_tokens: entry.outputTokens,
+    thinking_tokens: entry.thinkingTokens ?? 0,
+    usage_source: entry.usageSource ?? 'reported',
+    task_id: entry.taskId ?? null,
+    step_node: entry.stepNode ?? null,
   });
 }
 

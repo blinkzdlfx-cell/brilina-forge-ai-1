@@ -2,26 +2,50 @@
  * Pure vector math, document chunking, and semantic search helpers for
  * Brilina Forge AI.
  *
- * Designed to run with minimal CPU overhead so it stays well inside:
- * - Cloudflare Workers Free Tier (10ms CPU limit)
- * - Supabase Edge Functions Free Tier (2s CPU limit)
- * - Neon Free Tier HTTP Serverless queries (768-dim pgvector HNSW compatible)
+ * Enforces:
+ * - Same-space & same-dimension matching (never mixes embedding models/dims)
+ * - Active space & userId scoping
+ * - Minimal CPU overhead for Cloudflare Workers / Supabase Edge / Neon
  */
+import {
+  assertCompatibleEmbeddingSpace,
+  DEFAULT_EMBEDDING_SPACE,
+  EmbeddingDimensionMismatchError,
+  type EmbeddingSpaceConfig,
+} from './ai/embeddings';
 
 export interface KnowledgeChunk {
   id: string;
+  userId?: string;
   docId: string;
   title: string;
   source: 'upload' | 'note' | 'url' | 'drive' | 'github';
   chunkIndex: number;
   content: string;
   embedding: number[];
+  spaceId?: string;
+  embeddingProvider?: string;
+  embeddingModel?: string;
+  embeddingVersion?: string;
+  embeddingDimensions?: number;
+  indexVersion?: number;
+  isActive?: boolean;
   createdAt: number;
 }
 
 export interface VectorSearchHit {
   chunk: KnowledgeChunk;
   score: number;
+}
+
+export interface SearchKnowledgeOptions {
+  querySpace?: Pick<
+    EmbeddingSpaceConfig,
+    'provider' | 'model' | 'modelVersion' | 'dimensions'
+  >;
+  filterUserId?: string;
+  /** When true, throws explicitly if a stored chunk has mismatched model/dimensions */
+  strictSpaceCheck?: boolean;
 }
 
 /**
@@ -88,20 +112,58 @@ export function cosineSimilarity(a: number[], b: number[]): number {
 }
 
 /**
- * Ranks knowledge chunks against a query embedding using cosine similarity.
- * Used directly for local browser/in-memory vector search and as a fallback
- * when external Neon/Supabase pgvector is not configured.
+ * Ranks knowledge chunks against a query embedding using cosine similarity,
+ * enforcing user scoping, `isActive !== false`, and identical model/dimension spaces.
  */
 export function searchKnowledgeChunks(
   queryEmbedding: number[],
   chunks: KnowledgeChunk[],
   topK: number = 4,
   minScore: number = 0.25,
+  options: SearchKnowledgeOptions = {},
 ): VectorSearchHit[] {
   if (queryEmbedding.length === 0 || chunks.length === 0) return [];
 
+  const querySpace = options.querySpace;
   const scored: VectorSearchHit[] = [];
+
   for (const chunk of chunks) {
+    if (chunk.isActive === false) continue;
+    if (
+      options.filterUserId &&
+      chunk.userId &&
+      chunk.userId !== options.filterUserId
+    ) {
+      continue;
+    }
+
+    if (chunk.embedding.length !== queryEmbedding.length) {
+      if (options.strictSpaceCheck) {
+        throw new EmbeddingDimensionMismatchError(
+          `Dimension mismatch comparing ${queryEmbedding.length}d query vector against ${chunk.embedding.length}d chunk "${chunk.id}".`,
+        );
+      }
+      continue;
+    }
+
+    if (querySpace) {
+      const chunkSpace = {
+        provider: chunk.embeddingProvider ?? DEFAULT_EMBEDDING_SPACE.provider,
+        model: chunk.embeddingModel ?? DEFAULT_EMBEDDING_SPACE.model,
+        modelVersion: chunk.embeddingVersion ?? DEFAULT_EMBEDDING_SPACE.modelVersion,
+        dimensions: chunk.embeddingDimensions ?? chunk.embedding.length,
+      };
+      if (options.strictSpaceCheck) {
+        assertCompatibleEmbeddingSpace({ querySpace, chunkSpace });
+      } else {
+        try {
+          assertCompatibleEmbeddingSpace({ querySpace, chunkSpace });
+        } catch {
+          continue;
+        }
+      }
+    }
+
     const score = cosineSimilarity(queryEmbedding, chunk.embedding);
     if (score >= minScore) {
       scored.push({ chunk, score });

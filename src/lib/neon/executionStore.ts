@@ -15,6 +15,7 @@
  */
 import crypto from 'crypto';
 import { neon } from '@neondatabase/serverless';
+import { redactSecrets, redactUnknown } from '../redaction';
 import type {
   AgentApprovalPayload,
   AgentSubtaskSummary,
@@ -28,6 +29,13 @@ export interface StoredAgentExecution {
   threadId: string;
   status: AgentTaskStatus;
   currentNode: string;
+  graphVersion?: number;
+  taskDossierVersion?: number;
+  patternId?: string;
+  patternVersion?: number;
+  pausedAt?: string | null;
+  pauseReason?: string | null;
+  lastErrorCode?: string | null;
   plan: AgentSubtaskSummary[];
   repoContext?: Record<string, unknown> | null;
   intermediateOutputs: Record<string, unknown>;
@@ -72,6 +80,13 @@ export interface NeonExecutionStore {
     threadId: string;
     status: AgentTaskStatus;
     currentNode: string;
+    graphVersion?: number;
+    taskDossierVersion?: number;
+    patternId?: string;
+    patternVersion?: number;
+    pausedAt?: string | null;
+    pauseReason?: string | null;
+    lastErrorCode?: string | null;
     plan?: AgentSubtaskSummary[];
     repoContext?: Record<string, unknown> | null;
     intermediateOutputs?: Record<string, unknown>;
@@ -120,6 +135,17 @@ export interface NeonExecutionStore {
   deleteThreadCheckpoints(threadId: string): Promise<void>;
 }
 
+export class DurableStorageUnavailableError extends Error {
+  readonly statusCode = 503;
+
+  constructor(
+    message: string = 'Durable Neon PostgreSQL storage is unavailable. Configure NEON_DATABASE_URL or DATABASE_URL before executing agent tasks.',
+  ) {
+    super(message);
+    this.name = 'DurableStorageUnavailableError';
+  }
+}
+
 export function isNeonDatabaseConfigured(
   env: Record<string, string | undefined> = process.env,
 ): boolean {
@@ -142,6 +168,13 @@ export class SqlNeonExecutionStore implements NeonExecutionStore {
     threadId: string;
     status: AgentTaskStatus;
     currentNode: string;
+    graphVersion?: number;
+    taskDossierVersion?: number;
+    patternId?: string;
+    patternVersion?: number;
+    pausedAt?: string | null;
+    pauseReason?: string | null;
+    lastErrorCode?: string | null;
     plan?: AgentSubtaskSummary[];
     repoContext?: Record<string, unknown> | null;
     intermediateOutputs?: Record<string, unknown>;
@@ -151,19 +184,47 @@ export class SqlNeonExecutionStore implements NeonExecutionStore {
     approvalDecision?: 'approved' | 'rejected' | null;
     finalOutput?: string | null;
   }): Promise<StoredAgentExecution> {
+    const safeErrorMessage =
+      input.errorMessage !== undefined && input.errorMessage !== null
+        ? redactSecrets(input.errorMessage)
+        : input.errorMessage ?? null;
+    const safePauseReason =
+      input.pauseReason !== undefined && input.pauseReason !== null
+        ? redactSecrets(input.pauseReason)
+        : input.pauseReason ?? null;
+    const safeFinalOutput =
+      input.finalOutput !== undefined && input.finalOutput !== null
+        ? redactSecrets(input.finalOutput)
+        : input.finalOutput ?? null;
+    const safeIntermediate = redactUnknown(input.intermediateOutputs ?? {});
+    const safeApprovalRequest = input.approvalRequest
+      ? redactUnknown(input.approvalRequest)
+      : null;
+
     const rows = (await this.sql.query(
       `INSERT INTO agent_executions (
          task_id, user_id, thread_id, status, current_node,
+         graph_version, task_dossier_version, pattern_id, pattern_version,
+         paused_at, pause_reason, last_error_code,
          plan, repo_context, intermediate_outputs, retry_count,
          error_message, approval_request, approval_decision, final_output, updated_at
        ) VALUES (
          $1::uuid, $2, $3, $4, $5,
-         $6::jsonb, $7::jsonb, $8::jsonb, $9,
-         $10, $11::jsonb, $12, $13, NOW()
+         COALESCE($6, 2), COALESCE($7, 2), COALESCE($8, '01-prompt-chaining'), COALESCE($9, 1),
+         $10::timestamptz, $11, $12,
+         $13::jsonb, $14::jsonb, $15::jsonb, $16,
+         $17, $18::jsonb, $19, $20, NOW()
        )
        ON CONFLICT (task_id) DO UPDATE SET
          status = EXCLUDED.status,
          current_node = EXCLUDED.current_node,
+         graph_version = COALESCE($6, agent_executions.graph_version),
+         task_dossier_version = COALESCE($7, agent_executions.task_dossier_version),
+         pattern_id = COALESCE($8, agent_executions.pattern_id),
+         pattern_version = COALESCE($9, agent_executions.pattern_version),
+         paused_at = CASE WHEN $10::timestamptz IS NOT NULL THEN $10::timestamptz WHEN EXCLUDED.status <> 'paused' THEN NULL ELSE agent_executions.paused_at END,
+         pause_reason = CASE WHEN $11 IS NOT NULL THEN $11 WHEN EXCLUDED.status <> 'paused' THEN NULL ELSE agent_executions.pause_reason END,
+         last_error_code = COALESCE($12, agent_executions.last_error_code),
          plan = COALESCE(EXCLUDED.plan, agent_executions.plan),
          repo_context = COALESCE(EXCLUDED.repo_context, agent_executions.repo_context),
          intermediate_outputs = COALESCE(EXCLUDED.intermediate_outputs, agent_executions.intermediate_outputs),
@@ -180,14 +241,21 @@ export class SqlNeonExecutionStore implements NeonExecutionStore {
         input.threadId,
         input.status,
         input.currentNode,
-        JSON.stringify(input.plan ?? []),
-        input.repoContext ? JSON.stringify(input.repoContext) : null,
-        JSON.stringify(input.intermediateOutputs ?? {}),
+        input.graphVersion ?? null,
+        input.taskDossierVersion ?? null,
+        input.patternId ?? null,
+        input.patternVersion ?? null,
+        input.pausedAt ?? null,
+        safePauseReason,
+        input.lastErrorCode ?? null,
+        JSON.stringify(redactUnknown(input.plan ?? [])),
+        input.repoContext ? JSON.stringify(redactUnknown(input.repoContext)) : null,
+        JSON.stringify(safeIntermediate),
         input.retryCount ?? 0,
-        input.errorMessage ?? null,
-        input.approvalRequest ? JSON.stringify(input.approvalRequest) : null,
+        safeErrorMessage,
+        safeApprovalRequest ? JSON.stringify(safeApprovalRequest) : null,
         input.approvalDecision ?? null,
-        input.finalOutput ?? null,
+        safeFinalOutput,
       ],
     )) as Array<Record<string, unknown>>;
 
@@ -280,8 +348,8 @@ export class SqlNeonExecutionStore implements NeonExecutionStore {
         entry.taskId,
         entry.level,
         entry.nodeName,
-        entry.message.slice(0, 2000),
-        JSON.stringify(entry.metadata ?? {}),
+        redactSecrets(entry.message).slice(0, 2000),
+        JSON.stringify(redactUnknown(entry.metadata ?? {})),
       ],
     );
   }
@@ -454,6 +522,13 @@ export class InMemoryNeonExecutionStore implements NeonExecutionStore {
     threadId: string;
     status: AgentTaskStatus;
     currentNode: string;
+    graphVersion?: number;
+    taskDossierVersion?: number;
+    patternId?: string;
+    patternVersion?: number;
+    pausedAt?: string | null;
+    pauseReason?: string | null;
+    lastErrorCode?: string | null;
     plan?: AgentSubtaskSummary[];
     repoContext?: Record<string, unknown> | null;
     intermediateOutputs?: Record<string, unknown>;
@@ -472,18 +547,45 @@ export class InMemoryNeonExecutionStore implements NeonExecutionStore {
       threadId: input.threadId,
       status: input.status,
       currentNode: input.currentNode,
-      plan: input.plan ?? existing?.plan ?? [],
-      repoContext: input.repoContext ?? existing?.repoContext ?? null,
-      intermediateOutputs:
+      graphVersion: input.graphVersion ?? existing?.graphVersion ?? 2,
+      taskDossierVersion: input.taskDossierVersion ?? existing?.taskDossierVersion ?? 2,
+      patternId: input.patternId ?? existing?.patternId ?? '01-prompt-chaining',
+      patternVersion: input.patternVersion ?? existing?.patternVersion ?? 1,
+      pausedAt:
+        input.pausedAt !== undefined
+          ? input.pausedAt
+          : input.status === 'paused'
+            ? existing?.pausedAt ?? now
+            : null,
+      pauseReason:
+        input.pauseReason !== undefined
+          ? input.pauseReason
+            ? redactSecrets(input.pauseReason)
+            : null
+          : input.status === 'paused'
+            ? existing?.pauseReason ?? null
+            : null,
+      lastErrorCode:
+        input.lastErrorCode !== undefined
+          ? input.lastErrorCode
+          : existing?.lastErrorCode ?? null,
+      plan: redactUnknown(input.plan ?? existing?.plan ?? []),
+      repoContext: redactUnknown(input.repoContext ?? existing?.repoContext ?? null),
+      intermediateOutputs: redactUnknown(
         input.intermediateOutputs ?? existing?.intermediateOutputs ?? {},
+      ),
       retryCount: input.retryCount ?? existing?.retryCount ?? 0,
       errorMessage:
         input.errorMessage !== undefined
-          ? input.errorMessage
+          ? input.errorMessage !== null
+            ? redactSecrets(input.errorMessage)
+            : null
           : existing?.errorMessage ?? null,
       approvalRequest:
         input.approvalRequest !== undefined
           ? input.approvalRequest
+            ? redactUnknown(input.approvalRequest)
+            : null
           : existing?.approvalRequest ?? null,
       approvalDecision:
         input.approvalDecision !== undefined
@@ -491,7 +593,9 @@ export class InMemoryNeonExecutionStore implements NeonExecutionStore {
           : existing?.approvalDecision ?? null,
       finalOutput:
         input.finalOutput !== undefined
-          ? input.finalOutput
+          ? input.finalOutput !== null
+            ? redactSecrets(input.finalOutput)
+            : null
           : existing?.finalOutput ?? null,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
@@ -514,7 +618,7 @@ export class InMemoryNeonExecutionStore implements NeonExecutionStore {
     taskId: string,
     subtasks: AgentSubtaskSummary[],
   ): Promise<void> {
-    this.subtasksByTask.set(taskId, [...subtasks]);
+    this.subtasksByTask.set(taskId, redactUnknown([...subtasks]));
   }
 
   async listSubtasks(taskId: string): Promise<AgentSubtaskSummary[]> {
@@ -529,7 +633,11 @@ export class InMemoryNeonExecutionStore implements NeonExecutionStore {
     message: string;
     metadata?: Record<string, unknown>;
   }): Promise<void> {
-    this.logs.push(entry);
+    this.logs.push({
+      ...entry,
+      message: redactSecrets(entry.message),
+      metadata: entry.metadata ? redactUnknown(entry.metadata) : undefined,
+    });
   }
 
   private cpKey(threadId: string, ns: string, cpId: string): string {
@@ -627,21 +735,44 @@ export class InMemoryNeonExecutionStore implements NeonExecutionStore {
 let cachedNeonUrl = '';
 let cachedStore: NeonExecutionStore | null = null;
 
+/**
+ * Returns a durable Neon PostgreSQL execution store, failing closed if
+ * `NEON_DATABASE_URL` and `DATABASE_URL` are not configured.
+ */
+export function requireDurableNeonExecutionStore(
+  env: Record<string, string | undefined> = process.env,
+): SqlNeonExecutionStore {
+  const url = env.NEON_DATABASE_URL?.trim() || env.DATABASE_URL?.trim() || '';
+  if (!url) {
+    throw new DurableStorageUnavailableError();
+  }
+  if (!cachedStore || cachedNeonUrl !== url || !cachedStore.isDurablePostgres) {
+    cachedNeonUrl = url;
+    cachedStore = new SqlNeonExecutionStore(url);
+  }
+  return cachedStore as SqlNeonExecutionStore;
+}
+
+/**
+ * Returns the durable Neon store when configured. Never silently falls back
+ * to volatile in-memory storage unless `options.allowInMemoryForTest === true`
+ * is explicitly passed by an automated test harness.
+ */
 export function getNeonExecutionStore(
   env: Record<string, string | undefined> = process.env,
+  options?: { allowInMemoryForTest?: boolean },
 ): NeonExecutionStore {
   const url = env.NEON_DATABASE_URL?.trim() || env.DATABASE_URL?.trim() || '';
   if (url) {
-    if (!cachedStore || cachedNeonUrl !== url || !cachedStore.isDurablePostgres) {
-      cachedNeonUrl = url;
-      cachedStore = new SqlNeonExecutionStore(url);
+    return requireDurableNeonExecutionStore(env);
+  }
+  if (options?.allowInMemoryForTest) {
+    if (!cachedStore || cachedStore.isDurablePostgres) {
+      cachedStore = new InMemoryNeonExecutionStore();
     }
     return cachedStore;
   }
-  if (!cachedStore || cachedStore.isDurablePostgres) {
-    cachedStore = new InMemoryNeonExecutionStore();
-  }
-  return cachedStore;
+  throw new DurableStorageUnavailableError();
 }
 
 function mapExecutionRow(r: Record<string, unknown>): StoredAgentExecution {
@@ -652,6 +783,13 @@ function mapExecutionRow(r: Record<string, unknown>): StoredAgentExecution {
     threadId: String(r.thread_id),
     status: r.status as AgentTaskStatus,
     currentNode: String(r.current_node),
+    graphVersion: r.graph_version !== undefined ? Number(r.graph_version) : 1,
+    taskDossierVersion: r.task_dossier_version !== undefined ? Number(r.task_dossier_version) : 1,
+    patternId: r.pattern_id ? String(r.pattern_id) : undefined,
+    patternVersion: r.pattern_version !== undefined ? Number(r.pattern_version) : 1,
+    pausedAt: r.paused_at ? String(r.paused_at) : null,
+    pauseReason: r.pause_reason ? String(r.pause_reason) : null,
+    lastErrorCode: r.last_error_code ? String(r.last_error_code) : null,
     plan: Array.isArray(r.plan) ? (r.plan as AgentSubtaskSummary[]) : [],
     repoContext: (r.repo_context as Record<string, unknown> | null) ?? null,
     intermediateOutputs:

@@ -306,6 +306,24 @@ export function GitHubSettingsSection({
             </select>
             <p className="text-[11px] leading-relaxed text-zinc-500">Brilina never writes to the default branch. For write access, it must show you the proposed changes first and wait for your explicit approval.</p>
           </div>
+          <label className="flex items-start gap-3 rounded-xl border border-zinc-800 bg-black/40 p-3 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={Boolean(config.repoSkillsOptIn)}
+              onChange={(event) =>
+                onUpdateConfig({ ...config, repoSkillsOptIn: event.target.checked })
+              }
+              className="mt-0.5 h-4 w-4 accent-[#2f7bff] shrink-0"
+            />
+            <span className="min-w-0 text-xs">
+              <span className="block font-medium text-zinc-200">
+                Opt in to repository instruction files (<code className="font-mono">AGENTS.md</code>, <code className="font-mono">.agents/skills</code>)
+              </span>
+              <span className="mt-0.5 block text-[11px] leading-relaxed text-zinc-500">
+                Off by default. When enabled, repository markdown instructions are read strictly read-only without executing scripts, stripped of override directives, and isolated inside untrusted prompt boundaries.
+              </span>
+            </span>
+          </label>
           {files.length > 0 && (
             <div className="space-y-2 border-t border-zinc-800 pt-4">
               <div className="flex items-center justify-between gap-2">

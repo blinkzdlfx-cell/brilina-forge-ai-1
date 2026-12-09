@@ -1,0 +1,187 @@
+/**
+ * ============================================================================
+ * Brilina Forge AI — Build-Time Skills Compiler & Linter
+ * ============================================================================
+ * Reads first-party skills under `skills/runtime/`, validates every rule in
+ * `src/lib/skills/lint.ts`, forbids executable scripts or duplicate names, and
+ * writes deterministic `src/lib/skills/compiledRegistry.ts` so Neon Functions
+ * and Cloudflare Workers need ZERO runtime filesystem access.
+ *
+ * Usage:
+ *   npx tsx scripts/build-skills.ts          # lint + compile
+ *   npx tsx scripts/build-skills.ts --check  # lint + verify compiled file matches
+ */
+import fs from 'fs';
+import path from 'path';
+import crypto from 'crypto';
+import {
+  validateParsedSkill,
+  type ParsedRuntimeSkill,
+  type SkillLintIssue,
+} from '../src/lib/skills/lint';
+import { detectSecretExposures } from '../src/lib/redaction';
+
+const ROOT_DIR = process.cwd();
+const RUNTIME_SKILLS_DIR = path.join(ROOT_DIR, 'skills', 'runtime');
+const SHARED_DIR = path.join(RUNTIME_SKILLS_DIR, '_shared');
+const OUTPUT_FILE = path.join(ROOT_DIR, 'src', 'lib', 'skills', 'compiledRegistry.ts');
+
+const FORBIDDEN_SCRIPT_EXTENSIONS = new Set([
+  '.sh', '.bash', '.zsh', '.ps1', '.bat', '.cmd', '.py', '.rb', '.pl', '.js', '.ts', '.mjs', '.cjs',
+]);
+
+function scanForbiddenScripts(dir: string, issues: SkillLintIssue[]): void {
+  const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      scanForbiddenScripts(full, issues);
+    } else {
+      const ext = path.extname(entry.name).toLowerCase();
+      if (FORBIDDEN_SCRIPT_EXTENSIONS.has(ext) || !entry.name.endsWith('.md')) {
+        issues.push({
+          skill: path.relative(RUNTIME_SKILLS_DIR, full),
+          message: `Non-markdown or executable asset forbidden inside first-party skills: ${entry.name}`,
+        });
+      }
+    }
+  }
+}
+
+function buildCompiledRegistry(): {
+  skills: ParsedRuntimeSkill[];
+  references: Record<string, { path: string; content: string; sha256: string }>;
+  issues: SkillLintIssue[];
+} {
+  const issues: SkillLintIssue[] = [];
+  if (!fs.existsSync(RUNTIME_SKILLS_DIR)) {
+    throw new Error(`Missing runtime skills directory: ${RUNTIME_SKILLS_DIR}`);
+  }
+
+  scanForbiddenScripts(RUNTIME_SKILLS_DIR, issues);
+
+  const references: Record<string, { path: string; content: string; sha256: string }> = {};
+  const availableReferenceSet = new Set<string>();
+
+  if (fs.existsSync(SHARED_DIR)) {
+    const sharedFiles = fs.readdirSync(SHARED_DIR).sort();
+    for (const file of sharedFiles) {
+      if (!file.endsWith('.md')) continue;
+      const rel = `_shared/${file}`;
+      const content = fs.readFileSync(path.join(SHARED_DIR, file), 'utf8').replace(/\r\n/g, '\n').trim();
+      const secrets = detectSecretExposures(content);
+      if (secrets.length > 0) {
+        issues.push({ skill: rel, message: `Secret detected in shared reference: ${secrets.join(', ')}` });
+      }
+      references[rel] = {
+        path: rel,
+        content,
+        sha256: crypto.createHash('sha256').update(content, 'utf8').digest('hex'),
+      };
+      availableReferenceSet.add(rel);
+    }
+  }
+
+  const dirs = fs
+    .readdirSync(RUNTIME_SKILLS_DIR, { withFileTypes: true })
+    .filter((d) => d.isDirectory() && d.name !== '_shared')
+    .map((d) => d.name)
+    .sort();
+
+  const seenNames = new Set<string>();
+  const skills: ParsedRuntimeSkill[] = [];
+
+  for (const dirName of dirs) {
+    const skillPath = path.join(RUNTIME_SKILLS_DIR, dirName, 'SKILL.md');
+    if (!fs.existsSync(skillPath)) {
+      issues.push({ skill: dirName, message: 'Missing SKILL.md inside skill directory.' });
+      continue;
+    }
+    const markdown = fs.readFileSync(skillPath, 'utf8');
+    const result = validateParsedSkill({
+      folderName: dirName,
+      markdown,
+      availableReferences: availableReferenceSet,
+    });
+    issues.push(...result.issues);
+    if (result.skill) {
+      if (seenNames.has(result.skill.name)) {
+        issues.push({
+          skill: dirName,
+          message: `Duplicate skill name "${result.skill.name}" detected.`,
+        });
+      } else {
+        seenNames.add(result.skill.name);
+        skills.push(result.skill);
+      }
+    }
+  }
+
+  return { skills, references, issues };
+}
+
+function renderCompiledModule(data: {
+  skills: ParsedRuntimeSkill[];
+  references: Record<string, { path: string; content: string; sha256: string }>;
+}): string {
+  const payload = {
+    skills: data.skills,
+    references: data.references,
+  };
+  const bundleDigest = crypto
+    .createHash('sha256')
+    .update(JSON.stringify(payload), 'utf8')
+    .digest('hex');
+
+  return `/* eslint-disable */
+/**
+ * AUTO-GENERATED BY scripts/build-skills.ts — DO NOT EDIT MANUALLY.
+ * Re-run \`npm run build:skills\` after modifying \`skills/runtime/**\`.
+ */
+import type { ParsedRuntimeSkill } from './lint';
+
+export const COMPILED_SKILLS_BUNDLE_HASH = ${JSON.stringify(bundleDigest)};
+
+export const COMPILED_SKILLS: readonly ParsedRuntimeSkill[] = ${JSON.stringify(data.skills, null, 2)};
+
+export const COMPILED_SKILL_REFERENCES: Record<
+  string,
+  { path: string; content: string; sha256: string }
+> = ${JSON.stringify(data.references, null, 2)};
+`;
+}
+
+function main(): void {
+  const checkOnly = process.argv.includes('--check');
+  const { skills, references, issues } = buildCompiledRegistry();
+
+  if (issues.length > 0) {
+    console.error('Skills validation failed:');
+    for (const issue of issues) {
+      console.error(` - [${issue.skill}] ${issue.message}`);
+    }
+    process.exit(1);
+  }
+
+  const rendered = renderCompiledModule({ skills, references });
+
+  if (checkOnly) {
+    if (!fs.existsSync(OUTPUT_FILE)) {
+      console.error('Compiled skills registry missing. Run `npm run build:skills`.');
+      process.exit(1);
+    }
+    const existing = fs.readFileSync(OUTPUT_FILE, 'utf8');
+    if (existing !== rendered) {
+      console.error('Compiled skills registry is out of date. Run `npm run build:skills`.');
+      process.exit(1);
+    }
+    console.log(`Skills lint OK: ${skills.length} compiled runtime skills verified.`);
+    return;
+  }
+
+  fs.mkdirSync(path.dirname(OUTPUT_FILE), { recursive: true });
+  fs.writeFileSync(OUTPUT_FILE, rendered, 'utf8');
+  console.log(`Compiled ${skills.length} runtime skills -> ${path.relative(ROOT_DIR, OUTPUT_FILE)}`);
+}
+
+main();

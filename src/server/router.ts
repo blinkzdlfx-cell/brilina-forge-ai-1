@@ -22,21 +22,31 @@ import {
 import { serve as serveInngest } from 'inngest/edge';
 import { inngest } from '../inngest/client';
 import { runAgentTaskWorkflow } from '../inngest/functions/agentTask';
+import { AGENT_PATTERNS, getPatternDefinition } from '../agent/patterns';
+import { sha256Canonical, type TaskDossier } from '../agent/dossier';
 import {
-  buildGeminiContents,
-  buildOpenAICompatibleUpstreamRequest,
-  createServerGeminiClient,
-  formatGeminiError,
-  mapThinkingLevel,
-  verifyProviderApiKey,
-  type UnifiedChatMessage,
-} from '../lib/ai/providers';
+  ProviderSwitchError,
+  validateAndApplyManualProviderSwitch,
+} from '../agent/switching';
+import {
+  DEFAULT_EMBEDDING_SPACE,
+  EmbeddingDimensionMismatchError,
+  EmbeddingSpaceMismatchError,
+  generateProviderEmbeddings,
+  resolveEmbeddingSpace,
+  SUPPORTED_EMBEDDING_SPACES,
+} from '../lib/ai/embeddings';
+import { createServerGeminiClient, buildGeminiContents, buildOpenAICompatibleUpstreamRequest, formatGeminiError, mapThinkingLevel, verifyProviderApiKey, type UnifiedChatMessage } from '../lib/ai/providers';
 import {
   getSystemProviderReadiness,
   ProviderConfigurationError,
   resolveModelAndProvider,
   resolveProviderCredentials,
 } from '../lib/ai/registry';
+import {
+  InMemoryReindexKnowledgeStore,
+  RagReindexManager,
+} from '../lib/rag/reindexer';
 import { isEncryptionConfigured } from '../lib/crypto/keyVault';
 import {
   getGitHubAppStatus,
@@ -53,14 +63,24 @@ import {
   verifyGitHubWebhookSignature,
 } from '../lib/github/app';
 import {
-  getNeonExecutionStore,
+  ApprovalBindingError,
+  buildUnifiedDiff,
+  createImmutableGitHubProposal,
+  verifyApprovalBinding,
+} from '../lib/github/receipts';
+import {
+  DurableStorageUnavailableError,
   isNeonDatabaseConfigured,
+  requireDurableNeonExecutionStore,
 } from '../lib/neon/executionStore';
+import { SqlDurableRuntimeJournalStore } from '../lib/neon/journalStore';
+import { redactSecrets } from '../lib/redaction';
 import {
   evaluateSafeArithmetic,
   SlidingWindowRateLimiter,
   validateSafeBranch,
 } from '../lib/security';
+import { getCompactSkillCatalog } from '../lib/skills/registry';
 import { createVectorStoreAdapter } from '../lib/storage/vectorAdapter';
 import {
   createOrGetIdempotentUserTask,
@@ -73,14 +93,17 @@ import {
   isSupabaseServerConfigured,
   listProviderConfigSummaries,
   listUserConversations,
+  listUserEmbeddingSpaces,
   listUserGitHubInstallations,
   listUserMemories,
+  listUserReindexJobs,
   saveUserMemory,
   deleteUserMemory,
   listUserTasks,
   listUserUsageSummary,
   queryUserKnowledgeChunks,
   recordUserUsage,
+  resolveAndVerifyTaskProviderCredentials,
   saveUserByokProviderKey,
   saveUserMessageFeedback,
   saveUserSettings,
@@ -96,7 +119,9 @@ import type {
   AIProviderId,
   ChatSettings,
   Conversation,
+  FallbackPolicy,
   GitHubPermissionLevel,
+  PatternId,
   TokenUsage,
   ToolPart,
 } from '../lib/types';
@@ -106,6 +131,8 @@ const DEFAULT_SYSTEM_INSTRUCTION =
   'You are Brilina Forge AI, a helpful AI assistant. Always format tables using Markdown tables. Always format JSON using code blocks.';
 
 const localFallbackVectorStore = createVectorStoreAdapter(process.env);
+const localReindexStore = new InMemoryReindexKnowledgeStore();
+const localReindexManager = new RagReindexManager(localReindexStore);
 const chatRateLimiter = new SlidingWindowRateLimiter(30, 60_000);
 const embedRateLimiter = new SlidingWindowRateLimiter(60, 60_000);
 
@@ -227,13 +254,14 @@ const AGENT_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
   },
   {
     name: 'write_github_files',
-    description: 'Write one or more reviewed file changes to a new or existing non-default working branch. NEVER call until you have shown the proposed changes/diff to the user and their latest message explicitly says: "approve the proposed GitHub changes". Requires the connected account write permission and a branch-commit or pull-request access mode. Never write to the default branch.',
+    description: 'Propose or apply reviewed file changes to a non-default working branch. If no confirmed proposalHash is provided by the user message (APPROVE_PROPOSAL:<hash>), returns the immutable proposalHash and unified diffs for user review instead of writing.',
     parameters: {
       type: Type.OBJECT,
       properties: {
         repo: { type: Type.STRING, description: 'Repository in owner/repo format.' },
         targetBranch: { type: Type.STRING, description: 'Non-default working branch.' },
         commitMessage: { type: Type.STRING, description: 'Commit message.' },
+        proposalHash: { type: Type.STRING, description: 'Optional confirmed SHA-256 proposalHash.' },
         files: {
           type: Type.ARRAY,
           items: {
@@ -289,7 +317,7 @@ function jsonRes(
   status: number = 200,
   extraHeaders: Record<string, string> = {},
 ): Response {
-  return new Response(JSON.stringify(data), {
+  return new Response(redactSecrets(JSON.stringify(data)), {
     status,
     headers: {
       'Content-Type': 'application/json',
@@ -635,7 +663,10 @@ export async function handleApiRequest(request: Request): Promise<Response> {
       apiKey: keyToVerify,
       accountId: accountIdToVerify,
     });
-    return jsonRes(result);
+    return jsonRes({
+      ...result,
+      message: redactSecrets(result.message, [keyToVerify]),
+    });
   }
 
   // --------------------------------------------------------------------------
@@ -726,20 +757,63 @@ export async function handleApiRequest(request: Request): Promise<Response> {
   // --------------------------------------------------------------------------
   // 8. Durable Background Agent Tasks (Supabase + Neon + Inngest)
   // --------------------------------------------------------------------------
+  if (pathname === '/api/patterns' && method === 'GET') {
+    return jsonRes({ patterns: AGENT_PATTERNS });
+  }
+
+  if (pathname === '/api/skills' && method === 'GET') {
+    return jsonRes({ skills: getCompactSkillCatalog() });
+  }
+
   if (pathname === '/api/tasks' && method === 'GET') {
     const user = await verifySupabaseRequestUser(request);
     if (!user) return jsonRes({ error: 'Authentication required.' }, 401);
     try {
+      const neonStore = requireDurableNeonExecutionStore();
       const tasks = await listUserTasks(user.userId);
-      const neonStore = getNeonExecutionStore();
       const enriched = await Promise.all(
         tasks.map(async (task) => {
-          const subtasks = await neonStore.listSubtasks(task.id).catch(() => []);
-          return { ...task, subtasks };
+          const [subtasks, exec] = await Promise.all([
+            neonStore.listSubtasks(task.id).catch(() => []),
+            neonStore.getExecutionByTaskId(task.id, user.userId).catch(() => null),
+          ]);
+          const dossier = exec?.intermediateOutputs?.dossier as TaskDossier | undefined;
+          return {
+            ...task,
+            subtasks,
+            patternId: exec?.patternId ? getPatternDefinition(exec.patternId).id : task.patternId,
+            pauseReason: exec?.pauseReason ?? task.pauseReason,
+            budgetSummary: dossier
+              ? {
+                  maxModelCalls: dossier.budgetSummary.maxCalls,
+                  usedModelCalls: dossier.budgetSummary.usedCalls,
+                  maxTokens: dossier.budgetSummary.maxTokens,
+                  usedTokens: dossier.budgetSummary.usedTokens,
+                  estimatedTokens: dossier.budgetSummary.estimatedTokens,
+                  maxParallelBranches: dossier.budgetSummary.maxParallelism,
+                  maxDepth: dossier.budgetSummary.maxDepth,
+                  maxAutoRetries: dossier.budgetSummary.maxAutoRetries,
+                }
+              : undefined,
+            providerHistory: dossier
+              ? dossier.providerHistory.map((h) => ({
+                  fromProvider: h.fromProvider ?? h.provider,
+                  fromModel: h.fromModel ?? h.model,
+                  toProvider: h.provider,
+                  toModel: h.model,
+                  reason: h.reason,
+                  mode: h.reason === 'approved_fallback' ? 'auto-fallback' : 'manual',
+                  switchedAt: h.switchedAt,
+                }))
+              : undefined,
+          };
         }),
       );
       return jsonRes({ tasks: enriched });
     } catch (err) {
+      if (err instanceof DurableStorageUnavailableError) {
+        return jsonRes({ error: err.message }, 503);
+      }
       return jsonRes(
         { error: err instanceof Error ? err.message : 'Failed to list tasks.' },
         500,
@@ -750,6 +824,15 @@ export async function handleApiRequest(request: Request): Promise<Response> {
   if (pathname === '/api/tasks' && method === 'POST') {
     const user = await verifySupabaseRequestUser(request);
     if (!user) return jsonRes({ error: 'Sign in required to launch background agent tasks.' }, 401);
+    if (!isNeonDatabaseConfigured(process.env)) {
+      return jsonRes(
+        {
+          error:
+            'Durable Neon PostgreSQL storage is unavailable. Configure NEON_DATABASE_URL or DATABASE_URL before launching background agent tasks.',
+        },
+        503,
+      );
+    }
     if (!isSupabaseServerConfigured(process.env)) {
       return jsonRes({ error: 'Supabase is not configured on the server.' }, 503);
     }
@@ -758,6 +841,11 @@ export async function handleApiRequest(request: Request): Promise<Response> {
       prompt?: string;
       title?: string;
       model?: string;
+      patternId?: PatternId;
+      skillNames?: string[];
+      allowMultiModelDebate?: boolean;
+      fallbackPolicy?: FallbackPolicy;
+      repoSkillsOptIn?: boolean;
       conversationId?: string;
       idempotencyKey?: string;
       githubRepo?: string;
@@ -772,6 +860,10 @@ export async function handleApiRequest(request: Request): Promise<Response> {
     }
 
     const { model, provider } = resolveModelAndProvider(body?.model);
+    const patternDef = getPatternDefinition(body?.patternId);
+    const skillNames = Array.isArray(body?.skillNames)
+      ? body.skillNames.map((s) => String(s).trim()).filter(Boolean)
+      : [];
     const idempotencyKey =
       body?.idempotencyKey?.trim() ||
       `task-${user.userId.slice(0, 8)}-${crypto.randomUUID()}`;
@@ -809,6 +901,11 @@ export async function handleApiRequest(request: Request): Promise<Response> {
               prompt,
               provider,
               model,
+              patternId: patternDef.id,
+              skillNames,
+              allowMultiModelDebate: Boolean(body?.allowMultiModelDebate),
+              fallbackPolicy: body?.fallbackPolicy,
+              repoSkillsOptIn: Boolean(body?.repoSkillsOptIn),
               githubRepo: body?.githubRepo?.trim() || undefined,
               githubBranch: body?.githubBranch?.trim() || undefined,
               installationId,
@@ -840,7 +937,7 @@ export async function handleApiRequest(request: Request): Promise<Response> {
         }
       }
 
-      return jsonRes({ task, deduplicated }, deduplicated ? 200 : 201);
+      return jsonRes({ task: { ...task, patternId: patternDef.id, skillNames }, deduplicated }, deduplicated ? 200 : 201);
     } catch (err) {
       return jsonRes(
         { error: err instanceof Error ? err.message : 'Failed creating agent task.' },
@@ -849,22 +946,255 @@ export async function handleApiRequest(request: Request): Promise<Response> {
     }
   }
 
+  if (pathname.match(/^\/api\/tasks\/[^/]+\/pause$/) && method === 'POST') {
+    const user = await verifySupabaseRequestUser(request);
+    if (!user) return jsonRes({ error: 'Authentication required.' }, 401);
+    if (!isNeonDatabaseConfigured(process.env)) {
+      return jsonRes({ error: 'Durable Neon PostgreSQL storage is unavailable.' }, 503);
+    }
+    const taskId = pathname.split('/')[3];
+    const body = await readJsonBody<{ reason?: string }>(request);
+    const task = await getUserTaskById(user.userId, taskId);
+    if (!task) return jsonRes({ error: 'Task not found.' }, 404);
+    if (!['task_created', 'planning', 'subtask_started', 'subtask_completed'].includes(task.status)) {
+      return jsonRes(
+        { error: `Task cannot be paused while status is "${task.status}".` },
+        409,
+      );
+    }
+
+    const reason = body?.reason?.trim() || 'Paused by user at safe boundary';
+    const neonStore = requireDurableNeonExecutionStore();
+    const exec = await neonStore.getExecutionByTaskId(taskId, user.userId);
+    if (exec) {
+      await neonStore.upsertExecution({
+        taskId,
+        userId: user.userId,
+        threadId: exec.threadId,
+        status: 'paused',
+        currentNode: exec.currentNode,
+        pausedAt: new Date().toISOString(),
+        pauseReason: reason,
+        plan: exec.plan,
+        intermediateOutputs: exec.intermediateOutputs,
+      });
+    }
+    await updateUserTaskStatus({
+      taskId,
+      userId: user.userId,
+      status: 'paused',
+      currentStage: reason,
+      progressPercent: Math.max(task.progressPercent, 35),
+      eventMessage: reason,
+    });
+    return jsonRes({ ok: true, status: 'paused', pauseReason: reason });
+  }
+
+  if (pathname.match(/^\/api\/tasks\/[^/]+\/resume$/) && method === 'POST') {
+    const user = await verifySupabaseRequestUser(request);
+    if (!user) return jsonRes({ error: 'Authentication required.' }, 401);
+    if (!isNeonDatabaseConfigured(process.env)) {
+      return jsonRes({ error: 'Durable Neon PostgreSQL storage is unavailable.' }, 503);
+    }
+    const taskId = pathname.split('/')[3];
+    const task = await getUserTaskById(user.userId, taskId);
+    if (!task) return jsonRes({ error: 'Task not found.' }, 404);
+    if (task.status !== 'paused') {
+      return jsonRes({ error: `Task is "${task.status}" and is not paused.` }, 409);
+    }
+
+    const neonStore = requireDurableNeonExecutionStore();
+    const exec = await neonStore.getExecutionByTaskId(taskId, user.userId);
+    if (exec) {
+      await neonStore.upsertExecution({
+        taskId,
+        userId: user.userId,
+        threadId: exec.threadId,
+        status: 'subtask_started',
+        currentNode: exec.currentNode,
+        pausedAt: null,
+        pauseReason: null,
+        plan: exec.plan,
+        intermediateOutputs: exec.intermediateOutputs,
+      });
+    }
+
+    try {
+      await inngest.send({
+        name: 'brilina/task.resumed',
+        data: {
+          taskId,
+          userId: user.userId,
+          provider: task.provider,
+          model: task.model,
+          resumedAt: new Date().toISOString(),
+        },
+      });
+    } catch {
+      // Checkpoint updated in Neon even if Inngest dev server is offline
+    }
+
+    await updateUserTaskStatus({
+      taskId,
+      userId: user.userId,
+      status: 'subtask_started',
+      currentStage: `Resumed on ${task.provider} (${task.model})`,
+      progressPercent: Math.max(task.progressPercent, 50),
+      eventMessage: `Resumed paused workflow on ${task.model}`,
+    });
+
+    return jsonRes({ ok: true, status: 'subtask_started' });
+  }
+
+  if (pathname.match(/^\/api\/tasks\/[^/]+\/switch-provider$/) && method === 'POST') {
+    const user = await verifySupabaseRequestUser(request);
+    if (!user) return jsonRes({ error: 'Authentication required.' }, 401);
+    if (!isNeonDatabaseConfigured(process.env)) {
+      return jsonRes({ error: 'Durable Neon PostgreSQL storage is unavailable.' }, 503);
+    }
+    const taskId = pathname.split('/')[3];
+    const body = await readJsonBody<{
+      model?: string;
+      provider?: AIProviderId;
+    }>(request);
+    if (!body?.model) {
+      return jsonRes({ error: 'Target model is required.' }, 400);
+    }
+
+    const task = await getUserTaskById(user.userId, taskId);
+    if (!task) return jsonRes({ error: 'Task not found.' }, 404);
+
+    const neonStore = requireDurableNeonExecutionStore();
+    const exec = await neonStore.getExecutionByTaskId(taskId, user.userId);
+    const dossier = exec?.intermediateOutputs?.dossier as TaskDossier | undefined;
+    if (!exec || !dossier) {
+      return jsonRes({ error: 'Execution dossier not found for task.' }, 409);
+    }
+
+    const dbUrl = process.env.NEON_DATABASE_URL?.trim() || process.env.DATABASE_URL?.trim() || '';
+    const journal = new SqlDurableRuntimeJournalStore(dbUrl);
+
+    try {
+      const switched = await validateAndApplyManualProviderSwitch({
+        taskId,
+        userId: user.userId,
+        currentStatus: task.status,
+        dossier,
+        requestedModel: body.model,
+        requestedProvider: body.provider,
+        journal,
+        resolveCredentials: async ({ taskId: tId, userId: uId, provider: p }) =>
+          resolveAndVerifyTaskProviderCredentials({
+            taskId: tId,
+            userId: uId,
+            provider: p,
+            verifyTaskOwnership: async () => exec,
+          }),
+      });
+
+      await neonStore.upsertExecution({
+        taskId,
+        userId: user.userId,
+        threadId: exec.threadId,
+        status: exec.status,
+        currentNode: exec.currentNode,
+        plan: exec.plan,
+        intermediateOutputs: {
+          ...exec.intermediateOutputs,
+          dossier: switched.dossier,
+        },
+      });
+
+      await updateUserTaskStatus({
+        taskId,
+        userId: user.userId,
+        status: task.status,
+        provider: switched.provider,
+        model: switched.model,
+        currentStage: `Switched provider to ${switched.provider} (${switched.model}) at safe boundary`,
+        progressPercent: task.progressPercent,
+        eventMessage: `Manually switched model to ${switched.model}`,
+      });
+
+      return jsonRes({
+        ok: true,
+        provider: switched.provider,
+        model: switched.model,
+        providerHistory: switched.dossier.providerHistory,
+      });
+    } catch (err) {
+      if (err instanceof ProviderSwitchError) {
+        return jsonRes({ error: err.message }, err.statusCode);
+      }
+      return jsonRes(
+        { error: err instanceof Error ? err.message : 'Failed switching provider.' },
+        400,
+      );
+    }
+  }
+
   if (pathname.startsWith('/api/tasks/') && method === 'GET') {
     const user = await verifySupabaseRequestUser(request);
     if (!user) return jsonRes({ error: 'Authentication required.' }, 401);
-    const taskId = pathname.slice('/api/tasks/'.length);
-    const task = await getUserTaskById(user.userId, taskId);
-    if (!task) return jsonRes({ error: 'Task not found.' }, 404);
-    const neonStore = getNeonExecutionStore();
-    const subtasks = await neonStore.listSubtasks(task.id).catch(() => []);
-    return jsonRes({ task: { ...task, subtasks } });
+    try {
+      const neonStore = requireDurableNeonExecutionStore();
+      const taskId = pathname.slice('/api/tasks/'.length);
+      const task = await getUserTaskById(user.userId, taskId);
+      if (!task) return jsonRes({ error: 'Task not found.' }, 404);
+      const [subtasks, exec] = await Promise.all([
+        neonStore.listSubtasks(task.id).catch(() => []),
+        neonStore.getExecutionByTaskId(task.id, user.userId).catch(() => null),
+      ]);
+      const dossier = exec?.intermediateOutputs?.dossier as TaskDossier | undefined;
+      return jsonRes({
+        task: {
+          ...task,
+          subtasks,
+          patternId: exec?.patternId ? getPatternDefinition(exec.patternId).id : task.patternId,
+          pauseReason: exec?.pauseReason ?? task.pauseReason,
+          budgetSummary: dossier
+            ? {
+                maxModelCalls: dossier.budgetSummary.maxCalls,
+                usedModelCalls: dossier.budgetSummary.usedCalls,
+                maxTokens: dossier.budgetSummary.maxTokens,
+                usedTokens: dossier.budgetSummary.usedTokens,
+                estimatedTokens: dossier.budgetSummary.estimatedTokens,
+                maxParallelBranches: dossier.budgetSummary.maxParallelism,
+                maxDepth: dossier.budgetSummary.maxDepth,
+                maxAutoRetries: dossier.budgetSummary.maxAutoRetries,
+              }
+            : undefined,
+        },
+      });
+    } catch (err) {
+      if (err instanceof DurableStorageUnavailableError) {
+        return jsonRes({ error: err.message }, 503);
+      }
+      return jsonRes(
+        { error: err instanceof Error ? err.message : 'Failed to fetch task.' },
+        500,
+      );
+    }
   }
 
   if (pathname.match(/^\/api\/tasks\/[^/]+\/approve$/) && method === 'POST') {
     const user = await verifySupabaseRequestUser(request);
     if (!user) return jsonRes({ error: 'Authentication required.' }, 401);
+    if (!isNeonDatabaseConfigured(process.env)) {
+      return jsonRes(
+        {
+          error:
+            'Durable Neon PostgreSQL storage is unavailable. Configure NEON_DATABASE_URL or DATABASE_URL before approving agent tasks.',
+        },
+        503,
+      );
+    }
     const taskId = pathname.split('/')[3];
-    const body = await readJsonBody<{ decision?: 'approved' | 'rejected' }>(request);
+    const body = await readJsonBody<{
+      decision?: 'approved' | 'rejected';
+      proposalId?: string;
+      proposalHash?: string;
+    }>(request);
     const decision = body?.decision === 'approved' ? 'approved' : 'rejected';
 
     const task = await getUserTaskById(user.userId, taskId);
@@ -876,6 +1206,43 @@ export async function handleApiRequest(request: Request): Promise<Response> {
       );
     }
 
+    // Verify immutable proposal binding before triggering GitHub write
+    if (decision === 'approved' && task.approvalPayload?.proposalId) {
+      if (
+        (body?.proposalId && body.proposalId !== task.approvalPayload.proposalId) ||
+        (body?.proposalHash &&
+          task.approvalPayload.proposalHash &&
+          body.proposalHash !== task.approvalPayload.proposalHash)
+      ) {
+        return jsonRes(
+          { error: 'Approval binding rejected: submitted proposalId or proposalHash does not match current proposal.' },
+          409,
+        );
+      }
+
+      const dbUrl = process.env.NEON_DATABASE_URL?.trim() || process.env.DATABASE_URL?.trim() || '';
+      const journal = new SqlDurableRuntimeJournalStore(dbUrl);
+      const storedProposal = await journal
+        .getGitHubProposal(task.approvalPayload.proposalId, taskId, user.userId)
+        .catch(() => null);
+      if (storedProposal) {
+        try {
+          verifyApprovalBinding({
+            proposal: storedProposal,
+            userId: user.userId,
+            taskId,
+            expectedProposalId: body?.proposalId ?? task.approvalPayload.proposalId,
+            expectedProposalHash: body?.proposalHash ?? task.approvalPayload.proposalHash,
+          });
+        } catch (bindErr) {
+          if (bindErr instanceof ApprovalBindingError) {
+            return jsonRes({ error: bindErr.message }, 409);
+          }
+          throw bindErr;
+        }
+      }
+    }
+
     try {
       await inngest.send({
         name: 'brilina/task.approval',
@@ -883,6 +1250,8 @@ export async function handleApiRequest(request: Request): Promise<Response> {
           taskId,
           userId: user.userId,
           decision,
+          proposalId: body?.proposalId ?? task.approvalPayload?.proposalId,
+          proposalHash: body?.proposalHash ?? task.approvalPayload?.proposalHash,
           decidedAt: new Date().toISOString(),
         },
       });
@@ -1244,6 +1613,103 @@ export async function handleApiRequest(request: Request): Promise<Response> {
     }
   }
 
+  if (pathname === '/api/rag/spaces' && method === 'GET') {
+    const user = await verifySupabaseRequestUser(request);
+    if (!user) {
+      return jsonRes({
+        supportedSpaces: SUPPORTED_EMBEDDING_SPACES,
+        activeSpace: DEFAULT_EMBEDDING_SPACE,
+        spaces: [],
+        jobs: [],
+      });
+    }
+    const [spaces, jobs] = await Promise.all([
+      isSupabaseServerConfigured(process.env)
+        ? listUserEmbeddingSpaces(user.userId)
+        : Promise.resolve([]),
+      isSupabaseServerConfigured(process.env)
+        ? listUserReindexJobs(user.userId)
+        : localReindexStore.listJobs(user.userId),
+    ]);
+    const activeLocal = await localReindexStore.getActiveSpace(user.userId);
+    return jsonRes({
+      supportedSpaces: SUPPORTED_EMBEDDING_SPACES,
+      activeSpace: activeLocal.space,
+      spaces,
+      jobs,
+    });
+  }
+
+  if (pathname === '/api/rag/reindex' && method === 'POST') {
+    const user = await verifySupabaseRequestUser(request);
+    if (!user) {
+      return jsonRes({ error: 'Authentication required for RAG re-indexing.' }, 401);
+    }
+    const body = await readJsonBody<{
+      action?: 'start' | 'step' | 'cutover' | 'rollback';
+      targetSpaceId?: string;
+      jobId?: string;
+      batchSize?: number;
+    }>(request);
+
+    try {
+      const action = body?.action ?? 'start';
+      if (action === 'start') {
+        const targetSpace = resolveEmbeddingSpace(body?.targetSpaceId);
+        const job = await localReindexManager.startReindexJob({
+          userId: user.userId,
+          targetSpace,
+        });
+        return jsonRes({ job }, 201);
+      }
+      if (!body?.jobId) {
+        return jsonRes({ error: 'jobId is required.' }, 400);
+      }
+      if (action === 'step') {
+        const currentJob = await localReindexStore.getJob(user.userId, body.jobId);
+        if (!currentJob) return jsonRes({ error: 'Reindex job not found.' }, 404);
+        const byok = await getUserDecryptedByokKey(user.userId, currentJob.targetSpace.provider).catch(() => null);
+        const creds = resolveProviderCredentials({
+          provider: currentJob.targetSpace.provider,
+          byok,
+        });
+        const job = await localReindexManager.processBatch({
+          userId: user.userId,
+          jobId: body.jobId,
+          batchSize: body.batchSize ?? 10,
+          credentials: creds,
+        });
+        return jsonRes({ job });
+      }
+      if (action === 'cutover') {
+        const job = await localReindexManager.commitCutover({
+          userId: user.userId,
+          jobId: body.jobId,
+        });
+        return jsonRes({ job });
+      }
+      if (action === 'rollback') {
+        const job = await localReindexManager.rollback({
+          userId: user.userId,
+          jobId: body.jobId,
+        });
+        return jsonRes({ job });
+      }
+      return jsonRes({ error: 'Unsupported reindex action.' }, 400);
+    } catch (err) {
+      if (
+        err instanceof EmbeddingDimensionMismatchError ||
+        err instanceof EmbeddingSpaceMismatchError
+      ) {
+        return jsonRes({ error: err.message, code: err.code }, 409);
+      }
+      return jsonRes(
+        { error: err instanceof Error ? err.message : 'Reindex operation failed.' },
+        400,
+      );
+    }
+  }
+
   if (pathname === '/api/embeddings' && method === 'POST') {
     const user = await verifySupabaseRequestUser(request);
     const rate = embedRateLimiter.check(user?.userId || 'anon');
@@ -1255,18 +1721,31 @@ export async function handleApiRequest(request: Request): Promise<Response> {
       );
     }
 
-    const byok = user ? await getUserDecryptedByokKey(user.userId, 'gemini') : null;
+    const body = await readJsonBody<{
+      text?: string;
+      texts?: string[];
+      spaceId?: string;
+      model?: string;
+    }>(request);
+
+    let space = DEFAULT_EMBEDDING_SPACE;
+    try {
+      space = resolveEmbeddingSpace(body?.spaceId || body?.model);
+    } catch (err) {
+      return jsonRes({ error: err instanceof Error ? err.message : 'Invalid embedding space.' }, 400);
+    }
+
+    const byok = user ? await getUserDecryptedByokKey(user.userId, space.provider) : null;
     let creds;
     try {
-      creds = resolveProviderCredentials({ provider: 'gemini', byok });
+      creds = resolveProviderCredentials({ provider: space.provider, byok });
     } catch (err) {
       return jsonRes(
-        { error: err instanceof Error ? err.message : 'GEMINI_API_KEY missing.' },
+        { error: err instanceof Error ? err.message : `${space.provider} credentials missing.` },
         503,
       );
     }
 
-    const body = await readJsonBody<{ text?: string; texts?: string[] }>(request);
     const inputs = Array.isArray(body?.texts)
       ? body.texts
       : body?.text
@@ -1277,9 +1756,19 @@ export async function handleApiRequest(request: Request): Promise<Response> {
     }
 
     try {
-      const ai = createServerGeminiClient(creds.apiKey);
-      const embeddings = await generateGeminiEmbeddings(ai, inputs);
-      return jsonRes({ model: 'gemini-embedding-2', dimensions: 768, embeddings });
+      const embedded = await generateProviderEmbeddings({
+        space,
+        texts: inputs,
+        credentials: creds,
+      });
+      return jsonRes({
+        provider: embedded.provider,
+        model: embedded.model,
+        modelVersion: embedded.modelVersion,
+        dimensions: embedded.dimensions,
+        spaceId: embedded.spaceId,
+        embeddings: embedded.vectors,
+      });
     } catch (err) {
       return jsonRes({ error: formatGeminiError(err) }, 500);
     }
@@ -1296,25 +1785,33 @@ export async function handleApiRequest(request: Request): Promise<Response> {
       );
     }
 
-    const byok = user ? await getUserDecryptedByokKey(user.userId, 'gemini') : null;
-    let creds;
-    try {
-      creds = resolveProviderCredentials({ provider: 'gemini', byok });
-    } catch (err) {
-      return jsonRes(
-        { error: err instanceof Error ? err.message : 'GEMINI_API_KEY missing.' },
-        503,
-      );
-    }
-
     const body = await readJsonBody<{
       docId?: string;
       title?: string;
       source?: KnowledgeChunk['source'];
       content?: string;
+      spaceId?: string;
     }>(request);
     if (!body?.content?.trim()) {
       return jsonRes({ error: 'Document content is required.' }, 400);
+    }
+
+    let space = DEFAULT_EMBEDDING_SPACE;
+    try {
+      space = resolveEmbeddingSpace(body?.spaceId);
+    } catch (err) {
+      return jsonRes({ error: err instanceof Error ? err.message : 'Invalid embedding space.' }, 400);
+    }
+
+    const byok = user ? await getUserDecryptedByokKey(user.userId, space.provider) : null;
+    let creds;
+    try {
+      creds = resolveProviderCredentials({ provider: space.provider, byok });
+    } catch (err) {
+      return jsonRes(
+        { error: err instanceof Error ? err.message : `${space.provider} credentials missing.` },
+        503,
+      );
     }
 
     try {
@@ -1322,17 +1819,28 @@ export async function handleApiRequest(request: Request): Promise<Response> {
       const docId = body.docId || crypto.randomUUID();
       const title = body.title?.trim() || 'Untitled Document';
       const source = body.source || 'note';
-      const ai = createServerGeminiClient(creds.apiKey);
-      const embeddings = await generateGeminiEmbeddings(ai, pieces);
+      const embedded = await generateProviderEmbeddings({
+        space,
+        texts: pieces,
+        credentials: creds,
+      });
 
       const chunks: KnowledgeChunk[] = pieces.map((piece, idx) => ({
         id: crypto.randomUUID(),
+        userId: user?.userId || 'anonymous',
         docId,
         title,
         source,
         chunkIndex: idx,
         content: piece,
-        embedding: embeddings[idx] ?? [],
+        embedding: embedded.vectors[idx] ?? [],
+        spaceId: space.spaceId,
+        embeddingProvider: space.provider,
+        embeddingModel: space.model,
+        embeddingVersion: space.modelVersion,
+        embeddingDimensions: space.dimensions,
+        indexVersion: space.indexVersion,
+        isActive: true,
         createdAt: Date.now(),
       }));
 
@@ -1342,10 +1850,19 @@ export async function handleApiRequest(request: Request): Promise<Response> {
         providerLabel = 'supabase';
       } else {
         await localFallbackVectorStore.upsertChunks(chunks, user?.userId || 'anonymous');
+        await localReindexStore.insertTargetChunks(user?.userId || 'anonymous', chunks);
         providerLabel = localFallbackVectorStore.provider;
       }
 
-      return jsonRes({ provider: providerLabel, docId, chunks });
+      return jsonRes({
+        provider: providerLabel,
+        docId,
+        spaceId: space.spaceId,
+        embeddingProvider: space.provider,
+        embeddingModel: space.model,
+        dimensions: space.dimensions,
+        chunks,
+      });
     } catch (err) {
       return jsonRes({ error: formatGeminiError(err) }, 500);
     }
@@ -1353,31 +1870,41 @@ export async function handleApiRequest(request: Request): Promise<Response> {
 
   if (pathname === '/api/knowledge/search' && method === 'POST') {
     const user = await verifySupabaseRequestUser(request);
-    const byok = user ? await getUserDecryptedByokKey(user.userId, 'gemini') : null;
-    let creds;
-    try {
-      creds = resolveProviderCredentials({ provider: 'gemini', byok });
-    } catch (err) {
-      return jsonRes(
-        { error: err instanceof Error ? err.message : 'GEMINI_API_KEY missing.' },
-        503,
-      );
-    }
-
     const body = await readJsonBody<{
       query?: string;
       topK?: number;
       minScore?: number;
+      spaceId?: string;
     }>(request);
     if (!body?.query?.trim()) {
       return jsonRes({ error: 'Search query is required.' }, 400);
     }
 
+    let space = DEFAULT_EMBEDDING_SPACE;
     try {
-      const ai = createServerGeminiClient(creds.apiKey);
-      const [queryEmbedding] = await generateGeminiEmbeddings(ai, [
-        body.query.trim(),
-      ]);
+      space = resolveEmbeddingSpace(body?.spaceId);
+    } catch (err) {
+      return jsonRes({ error: err instanceof Error ? err.message : 'Invalid embedding space.' }, 400);
+    }
+
+    const byok = user ? await getUserDecryptedByokKey(user.userId, space.provider) : null;
+    let creds;
+    try {
+      creds = resolveProviderCredentials({ provider: space.provider, byok });
+    } catch (err) {
+      return jsonRes(
+        { error: err instanceof Error ? err.message : `${space.provider} credentials missing.` },
+        503,
+      );
+    }
+
+    try {
+      const embedded = await generateProviderEmbeddings({
+        space,
+        texts: [body.query.trim()],
+        credentials: creds,
+      });
+      const queryEmbedding = embedded.vectors[0] ?? [];
 
       let matches;
       let providerLabel = 'local';
@@ -1387,6 +1914,13 @@ export async function handleApiRequest(request: Request): Promise<Response> {
           queryEmbedding,
           body.topK ?? 4,
           body.minScore ?? 0.25,
+          process.env,
+          {
+            provider: space.provider,
+            model: space.model,
+            dimensions: space.dimensions,
+            spaceId: space.spaceId,
+          },
         );
         providerLabel = 'supabase';
       } else {
@@ -1395,12 +1929,26 @@ export async function handleApiRequest(request: Request): Promise<Response> {
           body.topK ?? 4,
           body.minScore ?? 0.25,
           user?.userId || 'anonymous',
+          space,
         );
         providerLabel = localFallbackVectorStore.provider;
       }
 
-      return jsonRes({ provider: providerLabel, queryEmbedding, matches });
+      return jsonRes({
+        provider: providerLabel,
+        spaceId: space.spaceId,
+        embeddingModel: space.model,
+        dimensions: space.dimensions,
+        queryEmbedding,
+        matches,
+      });
     } catch (err) {
+      if (
+        err instanceof EmbeddingDimensionMismatchError ||
+        err instanceof EmbeddingSpaceMismatchError
+      ) {
+        return jsonRes({ error: err.message, code: err.code }, 409);
+      }
       return jsonRes({ error: formatGeminiError(err) }, 500);
     }
   }
@@ -1506,7 +2054,12 @@ export async function handleApiRequest(request: Request): Promise<Response> {
         });
       } catch (err) {
         return jsonRes(
-          { error: err instanceof Error ? err.message : `${provider} network failure.` },
+          {
+            error: redactSecrets(
+              err instanceof Error ? err.message : `${provider} network failure.`,
+              [credentials.apiKey],
+            ),
+          },
           502,
         );
       }
@@ -1515,7 +2068,10 @@ export async function handleApiRequest(request: Request): Promise<Response> {
         const errText = await upstream.text().catch(() => '');
         return jsonRes(
           {
-            error: `${provider} upstream error (${upstream.status}): ${errText.slice(0, 200)}`,
+            error: redactSecrets(
+              `${provider} upstream error (${upstream.status}): ${errText.slice(0, 200)}`,
+              [credentials.apiKey],
+            ),
           },
           upstream.status || 502,
         );
@@ -1605,7 +2161,10 @@ export async function handleApiRequest(request: Request): Promise<Response> {
             controller.enqueue(
               encodeSse({
                 type: 'error',
-                error: err instanceof Error ? err.message : `${provider} stream error.`,
+                error: redactSecrets(
+                  err instanceof Error ? err.message : `${provider} stream error.`,
+                  [credentials.apiKey],
+                ),
               }),
             );
             controller.close();
@@ -1875,36 +2434,80 @@ export async function handleApiRequest(request: Request): Promise<Response> {
               } else if (fc.name === 'write_github_files') {
                 try {
                   if (!user) throw new Error('Sign in before writing to GitHub.');
-                  const latestUserMessage = [...messages].reverse().find((message) => message.role === 'user')?.content || '';
-                  if (!/approve the proposed github changes/i.test(latestUserMessage)) {
-                    throw new Error('Write blocked. Show the complete proposed diff and ask the user to reply exactly: "approve the proposed GitHub changes".');
-                  }
                   const permissionLevel = body?.githubConfig?.accessMode || 'read-only';
                   if (permissionLevel !== 'branch-commit' && permissionLevel !== 'pull-request') {
                     throw new Error('GitHub write access is not enabled. Select Branch Commit or Pull Request in Connected apps.');
                   }
                   const targetRepo = String(fc.args?.repo || body?.githubConfig?.repo || '');
-                  const installationId = await resolveUserInstallationId(user.userId, body?.githubConfig?.installationId);
-                  if (!installationId) throw new Error('No connected GitHub App installation is available.');
+                  const baseBranch = body?.githubConfig?.branch || 'main';
+                  const targetBranch = String(fc.args?.targetBranch || '');
+                  const commitMessage = String(fc.args?.commitMessage || 'Update files with Brilina Forge');
+                  const prTitle = String(fc.args?.prTitle || commitMessage);
+                  const prBody = String(fc.args?.prBody || '');
                   const files = Array.isArray(fc.args?.files) ? fc.args.files.map((file) => ({
                     path: String((file as Record<string, unknown>).path || ''),
+                    operation: 'update' as const,
                     content: String((file as Record<string, unknown>).content || ''),
                   })) : [];
-                  const result = await commitFilesAndOptionalPullRequest({
-                    installationId,
+
+                  // Construct immutable deterministic proposal hash binding user/repo/branches/files
+                  const proposal = createImmutableGitHubProposal({
+                    taskId: `chat-${user.userId.slice(0, 8)}`,
+                    userId: user.userId,
                     repo: targetRepo,
-                    baseBranch: body?.githubConfig?.branch || 'main',
-                    targetBranch: String(fc.args?.targetBranch || ''),
-                    commitMessage: String(fc.args?.commitMessage || 'Update files with Brilina Forge'),
+                    baseBranch,
+                    targetBranch,
                     permissionLevel,
+                    commitMessage,
+                    prTitle,
+                    prBody,
                     files,
-                    prTitle: String(fc.args?.prTitle || fc.args?.commitMessage || ''),
-                    prBody: String(fc.args?.prBody || ''),
                   });
-                  resultPayload = result;
-                  summary = result.prUrl
-                    ? `Committed approved changes to ${result.branch} and opened ${result.prUrl}.`
-                    : `Committed approved changes to working branch ${result.branch} (${result.commitSha.slice(0, 7)}).`;
+
+                  const latestUserMessage = [...messages].reverse().find((message) => message.role === 'user')?.content || '';
+                  const suppliedArgHash = typeof fc.args?.proposalHash === 'string' ? fc.args.proposalHash.trim() : '';
+                  const approvedByHashInMessage = latestUserMessage.includes(`APPROVE_PROPOSAL:${proposal.proposalHash}`);
+                  const approvedByHash = Boolean(
+                    approvedByHashInMessage || (suppliedArgHash && suppliedArgHash === proposal.proposalHash && latestUserMessage.includes(proposal.proposalHash)),
+                  );
+
+                  if (!approvedByHash) {
+                    const unifiedDiffs = proposal.files.map((f) => ({
+                      path: f.path,
+                      sha256: f.sha256,
+                      unifiedDiff: f.unifiedDiff,
+                    }));
+                    resultPayload = {
+                      approvalRequired: true,
+                      proposalId: proposal.proposalId,
+                      proposalHash: proposal.proposalHash,
+                      repo: proposal.repo,
+                      baseBranch: proposal.baseBranch,
+                      targetBranch: proposal.targetBranch,
+                      commitMessage: proposal.commitMessage,
+                      unifiedDiffs,
+                      instruction: `Show all unified diffs verbatim and ask the user to confirm by replying with: APPROVE_PROPOSAL:${proposal.proposalHash}`,
+                    };
+                    summary = `Prepared immutable change proposal ${proposal.proposalHash.slice(0, 12)} on ${proposal.targetBranch} awaiting user confirmation.`;
+                  } else {
+                    const installationId = await resolveUserInstallationId(user.userId, body?.githubConfig?.installationId);
+                    if (!installationId) throw new Error('No connected GitHub App installation is available.');
+                    const result = await commitFilesAndOptionalPullRequest({
+                      installationId,
+                      repo: proposal.repo,
+                      baseBranch: proposal.baseBranch,
+                      targetBranch: proposal.targetBranch,
+                      commitMessage: `${proposal.commitMessage}\n\nBrilina-Proposal: ${proposal.proposalHash}`,
+                      permissionLevel,
+                      files: proposal.files.map((f) => ({ path: f.path, content: f.content })),
+                      prTitle: proposal.prTitle,
+                      prBody: proposal.prBody,
+                    });
+                    resultPayload = { ...result, proposalHash: proposal.proposalHash };
+                    summary = result.prUrl
+                      ? `Committed approved proposal (${proposal.proposalHash.slice(0, 10)}) to ${result.branch} and opened ${result.prUrl}.`
+                      : `Committed approved proposal (${proposal.proposalHash.slice(0, 10)}) to ${result.branch} (${result.commitSha.slice(0, 7)}).`;
+                  }
                 } catch (err) {
                   const msg = err instanceof Error ? err.message : 'GitHub write failed.';
                   resultPayload = { error: msg };

@@ -68,8 +68,21 @@ test('Protected routes enforce strict Supabase authentication', async () => {
     },
     {
       method: 'POST',
-      path: '/api/github/app/installations',
-      body: JSON.stringify({ installationId: 12345 }),
+      path: '/api/github/app/install-state',
+      body: JSON.stringify({}),
+    },
+    {
+      method: 'DELETE',
+      path: '/api/github/app/installations/12345',
+    },
+    {
+      method: 'GET',
+      path: '/api/memories',
+    },
+    {
+      method: 'POST',
+      path: '/api/memories',
+      body: JSON.stringify({ content: 'test memory' }),
     },
   ];
 

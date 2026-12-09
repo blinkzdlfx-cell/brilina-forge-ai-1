@@ -1,0 +1,385 @@
+BRILINA FORGE AI — MASTER IMPLEMENTATION PROMPT
+Repository: https://github.com/blinkzdlfx-cell/brilina-forge-ai-1
+Owner: blinkzdlfx-cell | Repository: brilina-forge-ai-1
+Default branch observed during preparation: main
+Prepared: 10 December 2026
+
+ROLE AND OBJECTIVE
+Act as the senior staff engineer and implementation agent for Brilina Forge AI. Work in the existing repository. This is not a greenfield rewrite. Inspect the complete repository and working state, then implement the agreed secure, durable, multi-provider agent runtime with 20 selectable patterns and a first-party GitHub skills subsystem.
+
+You are authorized to change application code, tests, additive migrations and documentation. You are NOT authorized to deploy production infrastructure, alter live user data, rotate real credentials, delete production checkpoints, or perform irreversible external changes without explicit user approval.
+
+NON-NEGOTIABLE ENGINEERING RULES
+1. Preserve working functionality and existing UI. Reuse existing components.
+2. Fix root causes; no CSS override hacks, duplicate controls, parallel implementations or temporary workarounds.
+3. Keep the existing stack unless repository evidence proves a concrete blocker.
+4. Cost-conscious: no hidden paid fallback, silent provider substitution, uncontrolled calls or surprise paid probes.
+5. Security and durable correctness come before implementing all patterns.
+6. Implement in coherent, testable phases.
+7. Distinguish implemented, unit-tested, integration-tested, deployed and browser-verified.
+8. Never invent secrets, environment values, quota figures, deployment state or test results.
+9. Never expose credentials in browser bundles, prompts, graph state, checkpoints, logs, task events, tool outputs, artifacts or Inngest step results.
+10. Production execution must fail closed if durable Neon storage is unavailable.
+11. Migrations must be additive and safe. Never rewrite already-applied migrations or assume a Git migration was applied to production.
+12. Do not overwrite user work or assume main is the intended work branch.
+
+PRODUCT AND CURRENT STACK
+README describes Brilina Forge AI as:
+- React 19 + Vite + TypeScript + Tailwind CSS.
+- Shared Web Fetch API router for Node 24, Neon Functions and Cloudflare Workers.
+- Supabase Auth/RLS and account-data persistence.
+- Supabase storage for profiles, conversations, messages, settings, encrypted BYOK provider configs, user tasks/events, GitHub installations, file metadata, knowledge chunks, usage logs and feedback.
+- Neon PostgreSQL for agent executions, subtasks, LangGraph checkpoints/writes and execution logs.
+- Inngest for durable workflow orchestration.
+- LangGraph.js for agent execution.
+- Google Gemini, Groq, Cloudflare Workers AI and optional Hugging Face.
+- GitHub App integration for repository inspection and controlled branch writes/PRs.
+- Private Supabase Storage and Realtime.
+
+Inspected during preparation (not an assertion that every repository file has been audited):
+README.md; package.json; .env.example; src/agent/graph.ts; src/agent/checkpointer.ts; src/inngest/functions/agentTask.ts; src/lib/neon/executionStore.ts; selected portions of src/server/router.ts; src/lib/ai/providers.ts; selected portions of src/lib/ai/registry.ts; selected portions of src/lib/github/app.ts; src/lib/supabase/server.ts; src/lib/storage/vectorAdapter.ts; src/lib/vectorUtils.ts; src/lib/types.ts; src/components/AgentTasksPanel.tsx; Supabase migrations 0001 and 0002; neon/migrations/0001_agent_execution.sql.
+
+FIRST: inspect the complete repository tree, all source files, all tests, all migrations, configuration, deployment files, documentation, branches, recent commits and git working-tree state. Reconfirm every finding below against the current checkout. Identify uncommitted user changes. Produce a baseline audit and file-level plan before editing. Do not claim a whole-repo audit until it is actually complete.
+
+SOURCE FINDINGS TO RECONFIRM
+A. Credential exposure:
+- src/agent/graph.ts currently has a `byok` state channel containing `{ apiKey, accountId? }`.
+- src/inngest/functions/agentTask.ts retrieves a decrypted BYOK key, passes it into graph input and invokes the graph.
+- The graph checkpointer serializes graph state to Neon.
+- The Inngest `execute-langgraph-subtasks` step returns the full graph state, potentially including the key.
+- Audit all other persistence paths: checkpoint writes, Inngest results/events, logs, Supabase task events, tool receipts, artifacts and API responses.
+
+B. Graph/approval:
+- The graph START conditional currently routes to `applyApprovedWrite` when `approved || rejected`, otherwise `analyzeRequest`.
+- `requestApproval` routes to END.
+- The Inngest workflow uses `step.waitForEvent`, then invokes the graph again on the same thread with `{ approved, rejected }`.
+- This is not currently LangGraph native `interrupt()` resume. Do not replace it with `graph.invoke(null, config)` unless a version-pinned test against the installed LangGraph version proves that exact behavior.
+- The inspected approval payload includes only `contentPreview` truncated to 600 characters per file, while full proposed files are held separately in graph state.
+- Inspect the complete approval API, event validation and UI before modifying this.
+- Approval must bind to the exact complete operation, not a preview or regex phrase.
+
+C. GitHub write:
+- src/lib/github/app.ts currently creates blobs/tree/commit, updates the working branch ref, and optionally creates a PR.
+- The inspected path has no durable operation receipt or reconciliation.
+- Branch ref update has no durable claim/fencing design or explicit expected-head compare-and-swap.
+- Crash after ref update but before receipt success is an uncertain outcome; retry can duplicate work.
+- PR creation also needs duplicate detection/reconciliation.
+- Preserve non-default branch restrictions.
+
+D. Neon:
+- src/lib/neon/executionStore.ts has SQL and in-memory implementations. Inspect `getNeonExecutionStore()` completely.
+- In-memory fallback must not silently accept production tasks.
+- `/api/tasks` must fail closed if durable Neon is unavailable.
+- Neon HTTP SQL calls are individual HTTP statements; do not assume cross-call transactions.
+- Verify `putCheckpointWrites` upsert behavior against installed LangGraph checkpoint contract; test, do not change blindly.
+
+E. Schema gaps to verify:
+- Supabase `user_tasks.status` in initial migration does not appear to include `paused`.
+- `knowledge_chunks` is currently `VECTOR(768)` without embedding model metadata.
+- `usage_logs` lacks task_id in inspected initial migration.
+- Neon currently defines agent_executions, agent_subtasks, langgraph_checkpoints, langgraph_checkpoint_writes and execution_logs.
+- Use additive migrations; distinguish migration files from migrations actually applied to live environments.
+
+F. Providers:
+- src/lib/ai/providers.ts uses @google/genai for Gemini and HTTP adapters for Groq, Cloudflare and Hugging Face.
+- `generateUnifiedCompletion` returns text and optional usage, but graph dependency typing may discard usage.
+- Non-Gemini fetch path had no explicit AbortSignal timeout in inspected source.
+- `formatGeminiError` treats any message containing "400" as invalid request/key; too broad.
+- Add structured provider errors: quota, auth, invalid model, capability mismatch, transient, timeout/cancel, malformed request, unknown.
+- Never infer quota exhaustion from arbitrary errors or silently switch providers.
+
+G. RAG:
+- Existing schema/adapter is dimension-specific and Gemini-oriented.
+- KnowledgeChunk has embedding but no embedding model metadata.
+- Never compare vectors across model spaces.
+- Use dimension-compatible tables/columns/indexes and model-aware matching.
+- Re-index resumably; keep old index until new index is validated.
+
+H. Skills:
+- `.agents/skills/github-workspace/SKILL.md` reportedly exists. Verify it and inspect all `.agents`.
+- Do not confuse developer-agent instructions with the new Brilina runtime skill registry.
+- Inspect current system instruction and tool descriptions to determine where GitHub policy is currently communicated.
+
+I. Tests:
+- package.json has `npm test` using `tsx --test` over `src/**/*.test.ts`.
+- Identify tests using only in-memory stores and missing real Postgres, provider, Inngest and browser coverage.
+- In-memory tests do not prove SQL concurrency or durable recovery.
+
+FINAL ARCHITECTURE
+
+1. TWENTY SELECTABLE PATTERNS / FOUR ENGINES
+Keep all 20 separately selectable, with these names and order:
+01 Prompt chaining
+02 Routing
+03 Parallelization
+04 Orchestrator-workers
+05 Evaluator-optimizer
+06 ReAct
+07 Plan-and-execute
+08 Reflection
+09 Tree of thoughts
+10 Self-consistency
+11 Tool use
+12 Agentic RAG
+13 Memory
+14 Human-in-the-loop
+15 Guardrails
+16 Supervisor
+17 Hierarchical teams
+18 Hand-off
+19 Agent-as-tool
+20 Debate
+
+Use four reusable engines:
+- Critique-revise.
+- Fan-out/aggregate.
+- Step loop.
+- Delegate-by-role.
+
+Specialized controllers are allowed:
+- Tree of thoughts: bounded exploration/selection loop.
+- Hand-off and Agent-as-tool: dynamic routing and nested budget scopes.
+- Memory, approval and guardrails: cross-cutting middleware/capabilities.
+- Tool use: provider-neutral tool adapter/runtime.
+
+Do not create 20 independent agent implementations. One selected model can perform multiple roles. Multi-model panels are optional future features requiring explicit user choice.
+
+Hybrid supervisor:
+- Deterministic plan progression for ordinary execution.
+- Model judgment only for ambiguity/unexpected conditions.
+- Avoid model calls for deterministic state transitions.
+
+2. PROVIDER MODES
+A. Primary provider only.
+B. Manual provider switching (default).
+C. Approved automatic fallback (defer to a later phase, explicit opt-in).
+
+Never silently switch provider/model. Switch only at safe graph-node/segment boundaries. Never switch during external writes, approval, or active fan-out. Let parallel branches settle and persist results before switching/resuming. Classify quota exhaustion separately from auth, invalid model, capability mismatch, transient and unknown errors. Validate credentials, capabilities, context fit and budget before switching. Use static capability registry first; no automatic paid probes. Record provider history. No hidden paid fallback.
+
+3. CREDENTIAL ISOLATION
+Remove decrypted BYOK secrets from graph state/checkpoints, Inngest results/events, TaskDossier, logs, task events, analytics, tool receipts, artifacts and browser responses.
+
+State may contain non-secret provider/model IDs and non-secret credential source references only. Resolve credentials at model-call time using authenticated task user ID and provider. Resolver must verify user/task ownership, retrieve encrypted provider config from Supabase, decrypt only inside server-side call boundary, pass directly to provider adapter, avoid returning/persisting plaintext and redact errors/metadata.
+
+Inspect chat streaming and agent task code so existing BYOK functionality remains intact.
+
+Create dry-run remediation report for potentially exposed legacy records. Identify checkpoints, writes, Inngest outputs and logs. Do not purge production records or rotate real keys automatically. Require operator approval. Treat potentially persisted keys as exposed until verified; recommend rotation after cleanup.
+
+4. TASKDOSSIER AND VERSIONING
+Create compact versioned TaskDossier containing:
+- Objective.
+- Validated plan/pattern config.
+- Completed/outstanding steps.
+- Key decisions/observations.
+- Artifact references, not large contents.
+- Approval and tool receipt references.
+- Memory/knowledge references.
+- Remaining budget/reservations.
+- Provider/model history.
+- Cursor and per-step status.
+- Checkpoint/version compatibility.
+- Selected skill names and immutable content hashes.
+
+Use `graphVersion`, `taskDossierVersion`, and `patternVersion` inside pattern config. Define migrations/compatibility. Unsupported old checkpoints must fail clearly, never silently reinterpret. Store large content outside graph state as immutable artifacts.
+
+5. DURABLE RESUME
+Prefer cursor-driven segmented execution if compatible with current LangGraph/Inngest.
+- Persist task and per-step status.
+- START routes to first incomplete safe node based on durable state.
+- Cursor is not sole truth; step statuses, call journal and tool receipts are authoritative.
+- Never repeat completed external side effects.
+- Manual provider switch only while paused at safe boundary.
+- Use durable pause/event behavior; do not keep a worker alive waiting for user approval.
+- Existing Inngest `step.waitForEvent` may remain if correctly bound to immutable approval and server-side user/task/approval identity validation.
+- Do not use `invoke(null, config)` without version-pinned proof.
+- Test crash after every node and external side-effect boundary against real Neon/Postgres.
+- Explicitly reset/reconcile stale channels: lastError, retryCount, approval flags and provider selection.
+
+6. BUDGETS AND QUOTAS
+Separate task budget from external provider quota. Initial defaults:
+- 12 LLM calls.
+- 60,000 total task tokens.
+- Parallelism 1 by default; 2 only when capability and budget reservation allow.
+- Nested depth 2.
+- One automatic retry by default.
+- Configurable duration/segment limits based on verified runtime constraints.
+
+These are task ceilings, not provider quota guarantees. Track input/output tokens, provider-reported thinking tokens when available, estimated tokens, unknown usage, calls, retries, duration, concurrency and nested scopes.
+
+Child agents get bounded reservations from parent remainder. Refund unused allocation only after child completion/cancellation is confirmed. Use atomic conditional budget reservations. Reservations need expiry and crash reconciliation. Distinguish reported, estimated and unknown usage.
+
+7. MODEL-CALL JOURNAL
+Durable `llm_calls` or equivalent:
+- task ID, step/node, branch/role/call sequence
+- provider/model
+- request hash
+- status
+- reserved budget
+- reported/estimated usage
+- persisted result artifact/reference
+- timestamps and error classification
+
+Statuses: prepared, executing, succeeded, failed, outcome_unknown.
+
+Insert before call; update after response. Persist successful result before advancing graph. If provider responds but process crashes before result persistence, mark outcome_unknown. It may be necessary to call again if provider has no reliable idempotency/retrieval. Do not promise exactly-once model execution. Call ID must distinguish legitimate separate calls, even with identical prompts.
+
+8. PROVIDER ADAPTER / CAPABILITY REGISTRY
+Shared adapter for text, structured output, tools, usage, error classification, timeout/cancel and retry. Universal JSON action envelope is baseline. Native tool calling only when verified per model. Fallback to envelope within same provider/model; no provider switch.
+
+Capability registry records provider/model, context window, max output, native tools, structured output, thinking/usage, streaming/cancellation constraints, limitations, evidence level (documented/tested/unknown) and registry version. No automatic paid probes.
+
+Structured errors distinguish quota/rate-limit, auth, invalid model, capability mismatch, transient network/server, timeout/cancel, malformed request and unknown. Retry on same provider/model, bounded, respect Retry-After where provided.
+
+9. GITHUB RECEIPTS AND APPROVAL
+Durable tool receipts:
+- operation/task/step/user IDs
+- tool name, repo, base/target branches
+- request hash
+- status prepared/executing/succeeded/failed/outcome_unknown
+- lease/claim and fencing metadata
+- commit SHA, PR number/URL, external IDs, result and timestamps.
+
+Use atomic claim with unique key (task, step, request hash), lease and reconciliation. Concurrent workers cannot claim same operation. A crashed claim may be taken over only after reconciliation. Protect against stale workers after lease expiry; DB lease alone cannot stop stale GitHub request.
+
+Workflow:
+1 inspect repo/default/current branch
+2 generate full proposed changes
+3 validate paths/content
+4 secret scan and checks
+5 immutable proposal; full file contents in artifact storage and content/request hash
+6 show full diff and operation details
+7 wait for explicit approval
+8 verify approval binds exact proposal/operation
+9 claim durable receipt
+10 reconcile GitHub state before uncertain retry
+11 write only non-default branch
+12 commit trailer `Brilina-Op: <operation-id>`
+13 safe ref update with expected-head/CAS where supported
+14 record commit result
+15 search/reconcile existing PR before create
+16 never merge automatically.
+
+Approval binds user/task/proposal/version/repository/base/target branch/operation/path/full content hashes/commit and PR metadata/permissions/expiry/revocation. Material changes invalidate approval. Exact phrase `approve the proposed GitHub changes` is UI convention only, never authorization. Server-side validation is authoritative. A 600-character preview is insufficient; user must inspect full diff.
+
+10. SKILLS SUBSYSTEM (D9)
+Pattern = reasoning strategy; Skill = domain procedure; Tool = actual app capability; Policy gate = code-enforced authorization.
+
+Two classes:
+A. First-party runtime skills: app-owned instructional content under e.g. `skills/runtime/<name>/SKILL.md`; compiled at build time into a registry because Workers/Neon Functions have no dependable runtime filesystem. Registry includes name, description, body, references, content hash/version and metadata. Version/hash recorded in TaskDossier and call journal.
+B. Repository instructions (`AGENTS.md`, `.agents/skills`): untrusted project input; off by default, explicit opt-in per repository; read-only ingestion initially; no script execution; record source commit SHA; may guide conventions/tests/style only. Cannot grant tools, loosen approval, override policy, access credentials, disable safety or authorize writes.
+
+Use Agent Skills-compatible Markdown with `name`, `description` (when to use and when not), optional references and Brilina metadata (suggested pattern, risk, token budget).
+
+Skill tool allowlist can only narrow existing task permission; never expand. Repository metadata is untrusted.
+
+Progressive disclosure:
+- compact catalog injected first
+- `load_skill(name)` and `load_skill_reference(name,file)` as registry tools compatible with JSON envelope
+- validate names/references against registry
+- deterministic attachment when router knows task type
+- model-assisted selection only when ambiguous
+- application validates selection and permissions
+- initial body cap about 2,000 tokens; skill tokens count against budget; enforce context fit.
+
+Initial skills:
+1 github-workspace — inspect/explain, read-only.
+2 github-code-review — review, read-only.
+3 github-change-proposal — diff/proposal/hash, no writes.
+4 github-apply-approved — exact approved proposal only; receipts/reconcile.
+5 github-pull-request — create/reconcile PR, never merge.
+6 github-multi-file-refactor — plan first, chunked, budget-aware; proposal and approval before writes.
+
+Shared references may include safety, diff format and PR template.
+
+Hard gates in code: approval binding, receipts/reconciliation, non-default branch, path validation, secret scanning, tool permissions, budgets, user authorization, no auto-merge.
+
+CI lint: frontmatter, required name/description, folder-name match, when/when-not guidance, valid references, size/token cap, no secrets, duplicate names, safe paths. No repository scripts in initial runtime registry. Golden tasks include malicious repository instructions.
+
+11. RAG
+Provider-neutral embedder. Store provider/model/version/dimensions/config metadata. Never compare vectors across spaces. Separate dimension-compatible tables/columns/indexes/RPCs. Resumable re-index:
+- old index remains active while new index builds
+- checkpoint progress
+- validate dimensions and retrieval
+- cut over only after validation
+- retain rollback until safe cleanup.
+Move embedding foundation before Pattern 12 Agentic RAG.
+
+12. DATA OWNERSHIP
+Supabase authoritative for authentication, identity, profile, conversations, messages, settings, encrypted BYOK, GitHub installation ownership and user-facing account data.
+Neon authoritative for execution: TaskDossier, checkpoints, per-step status, budgets, call journal, tool receipts, execution artifacts/logs.
+Supabase task status/events may be projection; add retryable synchronization/reconciliation. Projection failure must not corrupt Neon execution. No production in-memory fallback.
+
+13. RETENTION / LEGACY CLEANUP
+Configurable retention for checkpoints, writes, journals, receipts, artifacts and logs. Preserve active recovery, pending approval, reconciliation and audit records. Dry-run legacy exposure report first. No production purge without explicit approval. Document key rotation requirement.
+
+14. PHASES
+PHASE 0 — FULL REPOSITORY AUDIT
+Inspect entire tree, branches, git status, tests, migrations, deployment config, docs. Baseline typecheck/tests/build where possible. Produce confirmed facts, risks, unknowns and file-level plan. No deployment or production data changes.
+
+PHASE 1A — CREDENTIAL ISOLATION / FAIL-CLOSED
+Remove BYOK from graph state and Inngest outputs; call-time resolver; redact outputs; fail closed without Neon for production tasks; credential leak tests; dry-run legacy exposure report. No production purge/key rotation.
+
+PHASE 1B — RELIABILITY FOUNDATION
+Structured errors, usage, timeout/cancel, real Postgres harness, additive migrations, checkpoint saver contract tests, stale state fixes.
+
+PHASE 2 — DOSSIER / BUDGET / JOURNAL / RECEIPTS / ADAPTER
+TaskDossier, atomic budgets/child scopes, call journal, provider adapter/capabilities, tool envelope, GitHub receipts/claims/leases/fencing/reconcile, immutable proposals/approval, first-party skills registry/build/lint and six GitHub skills.
+
+PHASE 3 — CURSOR RESUME / MANUAL SWITCH
+Durable per-step state, cursor segments, pause/resume, safe manual provider switching, real Neon/LangGraph crash recovery tests, no repeated completed steps/writes.
+
+PHASE 4 — EXECUTION ENGINES / FOUNDATIONAL PATTERNS
+Step loop: 01, 06, 07, 11.
+Routing: 02.
+Critique-revise: 05, 08.
+Fan-out/aggregate: 03, 09, 10.
+Delegate-by-role: 04, 16, 17, 18, 19.
+Pattern 20 Debate: one structured call by default; independent multi-model debate only explicit opt-in.
+Implement Human-in-the-loop and Guardrails as code-enforced cross-cutting capabilities early, then complete selectable pattern UX. RAG-dependent pattern 12 must wait for Phase 5.
+
+PHASE 5 — EMBEDDING / RAG
+Embedding abstraction, model/dimension metadata, compatible indexes, resumable migration preserving old index; Pattern 12 Agentic RAG and Pattern 13 Memory with user isolation. Complete pattern coverage 01–20 and evaluations.
+
+PHASE 6 — UI / USAGE / BROWSER E2E
+Preserve current app. Add all 20 pattern options, budget/usage visibility, provider history/manual switch, durable pause/resume, full GitHub diff/approval, useful skill controls, mobile checks. Authenticated browser workflow: launch, pause, switch, review, approve, one write, one PR, completion.
+
+PHASE 7 — APPROVED AUTO FALLBACK
+Only after manual switching stable; explicit opt-in; strict error classification; approved provider/model list; safe boundaries; no fallback for auth, invalid model, capability mismatch or unknown; visible history.
+
+PHASE 8 — OPTIONAL REPOSITORY SKILLS
+Off by default, per-repository opt-in, untrusted read-only ingestion, commit provenance, adversarial tests, no scripts initially.
+
+Correct dependencies if repository evidence requires it, but do not implement Agentic RAG before embedding foundation.
+
+15. ACCEPTANCE TESTS
+Credentials: inject dummy secret and prove absence from checkpoints, writes, Inngest outputs/events, logs, artifacts, task events, errors, telemetry and browser responses.
+Durability: real Postgres; crash after each node; crash after model response before journal save; crash after GitHub ref update; crash after PR creation; concurrent claims; expired leases; stale worker fencing; missing Neon fails closed.
+Approval: complete diff visible; exact proposal/user/repo/branch/path/content/operation binding; changed content invalidates; replayed or cross-user/task approval rejected; no write before approval; default branch impossible; no auto-merge.
+Provider/budget: usage reported/estimated/unknown; quota distinct from other errors; manual switch safe; no silent fallback; parallel reservation cannot overspend; nested scope within parent; expiry/reconciliation; context guard; native tools only when verified; envelope fallback works.
+Skills: deterministic build/hash; lint; reference validation; token cap/context guard; tokens budgeted; malicious repo skill/AGENTS.md cannot widen tools or alter policy; allowlist only narrows; target skills off by default; golden task produces proposal before write.
+RAG: model mismatch never matches; dimension mismatch rejected; re-index resumable; old index remains until validation; user isolation.
+Product: existing chat/auth/settings/provider configs/memory/attachments/GitHub read tools/Agent Tasks continue working; authenticated browser workflow covers launch/pause/switch/review/approve/write once/PR once/completion; mobile UI checked; typecheck/build/tests pass.
+
+16. IMPLEMENTATION REPORTING
+Before edits: inspect complete repo, branch and working tree; identify user changes; baseline tests; produce file-level plan.
+At each phase report:
+- files changed
+- migrations added
+- features implemented
+- exact tests and results
+- build/typecheck status
+- real Postgres/provider/browser verification
+- unverified areas
+- user/dashboard actions
+- blockers for next phase.
+Do not proceed past a failing security-critical acceptance test. If an external dashboard secret/configuration is missing, give exact steps and never ask the user to paste secrets into chat.
+
+17. SCOPE LIMITS
+Do not rebuild from scratch. Do not replace React/Vite with Next.js. Do not replace Supabase/Neon without proven blocker and explicit approval. Do not add another DB/orchestrator without concrete necessity. Do not introduce OpenRouter or hidden provider routing. Do not create 20 isolated agents/models. Do not add paid fallback or automatic provider switching early. Do not execute scripts from connected repositories. Skills never define security policy. Never merge automatically. No production deployment, key rotation or record purge without approval.
+
+18. BEGIN
+Start with Phase 0. Inspect the complete repository and current git state. Then report baseline audit and file-level plan. After that, proceed with safe Phase 1A work without another architecture discussion if the environment permits repository edits and tests.
+
+If a production-only destructive action, missing secret, unavailable database, external authorization or operator approval is required, do not bypass it. Continue safe work and clearly list the exact operator action required.
+
+The goal is a reliable, secure, cost-controlled Brilina Forge AI runtime that preserves the existing product while adding the agreed 20-pattern architecture and GitHub skills subsystem.

@@ -90,7 +90,7 @@ import type {
   ToolPart,
 } from './lib/types';
 import { cn } from './lib/utils';
-import GITHUB_WORKSPACE_SKILL from '../.agents/skills/github-workspace/SKILL.md?raw';
+import { loadSkill } from './lib/skills/registry';
 import {
   formatRagContextBlock,
   searchKnowledgeChunks,
@@ -563,7 +563,7 @@ export default function App() {
     ].filter(Boolean).join('\n\n');
     const githubSkillInstruction =
       getProviderForModel(model) === 'gemini' && settings.github.repo
-        ? GITHUB_WORKSPACE_SKILL
+        ? (loadSkill('github-workspace')?.body ?? '')
         : '';
     const effectiveSystemInstruction = [
       settings.systemInstruction,
@@ -1043,10 +1043,10 @@ export default function App() {
               size="sm"
               onClick={() => setTasksOpen(true)}
               aria-label="Open Durable Agent Tasks"
-              className="hidden sm:inline-flex h-8 gap-1.5 rounded-lg px-2.5 text-xs text-zinc-300 hover:bg-zinc-900 hover:text-white whitespace-nowrap shrink-0"
+              className="inline-flex h-8 gap-1.5 rounded-lg px-2 sm:px-2.5 text-xs text-zinc-300 hover:bg-zinc-900 hover:text-white whitespace-nowrap shrink-0"
             >
               <Bot className="h-3.5 w-3.5 text-[#2f7bff]" />
-              <span>Tasks</span>
+              <span className="hidden sm:inline">Tasks</span>
             </Button>
 
             <Button
@@ -1144,6 +1144,7 @@ export default function App() {
         open={authOpen}
         onOpenChange={setAuthOpen}
         user={authUser}
+        dbProvider={health.dbProvider}
         recoveryMode={authRecoveryMode}
         onRecoveryComplete={() => setAuthRecoveryMode(false)}
         onAuthenticated={handleAuthenticated}
@@ -1175,7 +1176,7 @@ export default function App() {
 
       {/* Settings */}
       <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>
-        <DialogContent className="w-[calc(100vw-2rem)] max-w-3xl max-h-[88vh] overflow-y-auto">
+        <DialogContent className="w-[calc(100vw-1.5rem)] max-w-3xl max-h-[88vh] overflow-y-auto p-4 sm:p-6">
           <DialogHeader>
             <DialogTitle>Brilina Forge AI Settings</DialogTitle>
             <DialogDescription>
@@ -1184,7 +1185,7 @@ export default function App() {
           </DialogHeader>
 
           {/* Settings Tabs */}
-          <div className="mt-4 flex flex-nowrap items-center gap-1 overflow-x-auto rounded-xl border border-zinc-800 bg-[#0b0b0b] p-1">
+          <div className="mt-4 flex flex-wrap sm:flex-nowrap items-center gap-1 rounded-xl border border-zinc-800 bg-[#0b0b0b] p-1">
             {[
               { id: 'general' as const, label: 'General', icon: SettingsIcon },
               { id: 'memory' as const, label: 'Memory', icon: Brain },
@@ -1199,7 +1200,7 @@ export default function App() {
                   type="button"
                   onClick={() => { setSettingsTab(tab.id); if (tab.id === 'connected') setConnectedAppOpen(false); }}
                   className={cn(
-                    'flex shrink-0 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap',
+                    'flex shrink-0 items-center justify-center gap-1.5 rounded-lg px-2.5 sm:px-3 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap',
                     settingsTab === tab.id
                       ? 'bg-zinc-800 text-white'
                       : 'text-zinc-400 hover:text-zinc-200',

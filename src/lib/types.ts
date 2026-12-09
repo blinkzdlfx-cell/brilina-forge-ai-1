@@ -33,6 +33,7 @@ export type AgentTaskStatus =
   | 'planning'
   | 'subtask_started'
   | 'subtask_completed'
+  | 'paused'
   | 'waiting_for_approval'
   | 'verifying'
   | 'completed'
@@ -70,7 +71,9 @@ export interface GroundingSource {
 export interface TokenUsage {
   promptTokens: number;
   outputTokens: number;
+  thinkingTokens?: number;
   totalTokens: number;
+  source?: 'reported' | 'estimated' | 'unknown';
   cached?: boolean;
 }
 
@@ -121,6 +124,8 @@ export interface GitHubConfig {
   accountLogin?: string;
   selectedPaths: string[];
   appInstalled: boolean;
+  /** Phase 8: Off by default. Only reads untrusted repo AGENTS.md/.agents/skills when explicitly enabled. */
+  repoSkillsOptIn?: boolean;
 }
 
 export interface GitHubInstallationRecord {
@@ -163,7 +168,43 @@ export interface AgentSubtaskSummary {
   errorMessage?: string;
 }
 
+export type PatternId =
+  | '01' | '02' | '03' | '04' | '05'
+  | '06' | '07' | '08' | '09' | '10'
+  | '11' | '12' | '13' | '14' | '15'
+  | '16' | '17' | '18' | '19' | '20';
+
+export interface FallbackPolicy {
+  enabled: boolean;
+  approvedTargets: Array<{ provider: AIProviderId; model: AIModelId }>;
+}
+
+export interface ProviderHistoryEntry {
+  fromProvider: AIProviderId;
+  fromModel: AIModelId;
+  toProvider: AIProviderId;
+  toModel: AIModelId;
+  reason: string;
+  mode: 'manual' | 'auto-fallback';
+  switchedAt: string;
+}
+
+export interface TaskBudgetSummary {
+  maxModelCalls: number;
+  usedModelCalls: number;
+  maxTokens: number;
+  usedTokens: number;
+  estimatedTokens: number;
+  maxParallelBranches: number;
+  maxDepth: number;
+  maxAutoRetries: number;
+}
+
 export interface AgentApprovalPayload {
+  proposalId?: string;
+  proposalVersion?: number;
+  proposalHash?: string;
+  expiresAt?: string;
   action: 'branch-commit' | 'pull-request';
   repo: string;
   baseBranch: string;
@@ -174,6 +215,8 @@ export interface AgentApprovalPayload {
   files: Array<{
     path: string;
     operation: 'create' | 'update';
+    sha256?: string;
+    unifiedDiff?: string;
     contentPreview: string;
   }>;
 }
@@ -186,7 +229,10 @@ export interface UserTaskRecord {
   prompt: string;
   provider: AIProviderId;
   model: AIModelId;
+  patternId?: PatternId;
+  skillNames?: string[];
   status: AgentTaskStatus;
+  pauseReason?: string;
   idempotencyKey: string;
   inngestRunId?: string;
   neonExecutionId?: string;
@@ -201,6 +247,8 @@ export interface UserTaskRecord {
   githubBranch?: string;
   githubPrUrl?: string;
   subtasks?: AgentSubtaskSummary[];
+  budgetSummary?: TaskBudgetSummary;
+  providerHistory?: ProviderHistoryEntry[];
   createdAt: string;
   updatedAt: string;
 }

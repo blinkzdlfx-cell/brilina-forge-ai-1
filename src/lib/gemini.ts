@@ -4,12 +4,14 @@ import type {
   AIProviderId,
   ChatSettings,
   Conversation,
+  FallbackPolicy,
   GitHubConfig,
   GitHubInstallationRecord,
   GitHubPermissionLevel,
   GroundingSource,
   Message,
   ModelOption,
+  PatternId,
   ProviderConfigSummary,
   ThinkingDepth,
   TokenUsage,
@@ -327,12 +329,88 @@ export async function streamChatResponse({
   }
 }
 
+export interface EmbeddingSpaceMeta {
+  spaceId: string;
+  provider: string;
+  model: string;
+  modelVersion: string;
+  dimensions: number;
+  indexVersion: number;
+  label: string;
+}
+
+export interface ReindexJobMeta {
+  jobId: string;
+  sourceSpaceId: string;
+  targetSpace: EmbeddingSpaceMeta;
+  status: string;
+  processedChunks: number;
+  totalChunks: number;
+  errorMessage?: string;
+  createdAt?: string;
+  updatedAt: string;
+}
+
+export async function fetchRagSpaces(authToken?: string | null): Promise<{
+  supportedSpaces: EmbeddingSpaceMeta[];
+  activeSpace: EmbeddingSpaceMeta | null;
+  jobs: ReindexJobMeta[];
+}> {
+  const headers: Record<string, string> = {};
+  if (authToken) headers.Authorization = `Bearer ${authToken}`;
+  const res = await fetch('/api/rag/spaces', { headers });
+  const data = (await res.json()) as {
+    supportedSpaces?: EmbeddingSpaceMeta[];
+    activeSpace?: EmbeddingSpaceMeta | null;
+    jobs?: ReindexJobMeta[];
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to load embedding spaces.');
+  }
+  return {
+    supportedSpaces: data.supportedSpaces ?? [],
+    activeSpace: data.activeSpace ?? null,
+    jobs: data.jobs ?? [],
+  };
+}
+
+export async function triggerRagReindex(
+  authToken: string,
+  payload: {
+    action: 'start' | 'step' | 'cutover' | 'rollback';
+    targetSpaceId?: string;
+    jobId?: string;
+    batchSize?: number;
+  },
+): Promise<ReindexJobMeta> {
+  const res = await fetch('/api/rag/reindex', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${authToken}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  const data = (await res.json()) as { job?: ReindexJobMeta; error?: string };
+  if (!res.ok || !data.job) {
+    throw new Error(data.error || 'Re-index action failed.');
+  }
+  return data.job;
+}
+
 export async function indexKnowledgeDocument(params: {
   title: string;
   source: KnowledgeChunk['source'];
   content: string;
+  spaceId?: string;
   authToken?: string | null;
-}): Promise<{ provider: string; docId: string; chunks: KnowledgeChunk[] }> {
+}): Promise<{
+  provider: string;
+  docId: string;
+  spaceId?: string;
+  chunks: KnowledgeChunk[];
+}> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
@@ -346,11 +424,13 @@ export async function indexKnowledgeDocument(params: {
       title: params.title,
       source: params.source,
       content: params.content,
+      ...(params.spaceId ? { spaceId: params.spaceId } : {}),
     }),
   });
   const data = (await res.json()) as {
     provider?: string;
     docId?: string;
+    spaceId?: string;
     chunks?: KnowledgeChunk[];
     error?: string;
   };
@@ -360,6 +440,7 @@ export async function indexKnowledgeDocument(params: {
   return {
     provider: data.provider || 'local',
     docId: data.docId || '',
+    spaceId: data.spaceId,
     chunks: data.chunks || [],
   };
 }
@@ -367,6 +448,7 @@ export async function indexKnowledgeDocument(params: {
 export async function embedSearchQuery(
   query: string,
   authToken?: string | null,
+  spaceId?: string,
 ): Promise<{
   provider: string;
   queryEmbedding: number[];
@@ -389,7 +471,10 @@ export async function embedSearchQuery(
   const res = await fetch('/api/knowledge/search', {
     method: 'POST',
     headers,
-    body: JSON.stringify({ query }),
+    body: JSON.stringify({
+      query,
+      ...(spaceId ? { spaceId } : {}),
+    }),
   });
   const data = (await res.json()) as {
     provider?: string;
@@ -641,6 +726,50 @@ export async function verifyProviderKeyRequest(
 // ----------------------------------------------------------------------------
 // Durable Agent Tasks (LangGraph + Neon + Inngest)
 // ----------------------------------------------------------------------------
+export interface AgentPatternMeta {
+  id: PatternId;
+  name: string;
+  category: string;
+  description: string;
+  defaultMaxCalls: number;
+  defaultMaxTokens: number;
+}
+
+export interface RuntimeSkillMeta {
+  name: string;
+  description: string;
+  suggestedPattern: PatternId;
+  risk: 'read' | 'propose' | 'write';
+  tokenBudget: number;
+  bodyTokens: number;
+  toolAllowlist: string[];
+  contentHash: string;
+}
+
+export async function fetchAgentPatterns(): Promise<AgentPatternMeta[]> {
+  const res = await fetch('/api/patterns');
+  const data = (await res.json()) as {
+    patterns?: AgentPatternMeta[];
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed loading agent patterns.');
+  }
+  return data.patterns ?? [];
+}
+
+export async function fetchRuntimeSkills(): Promise<RuntimeSkillMeta[]> {
+  const res = await fetch('/api/skills');
+  const data = (await res.json()) as {
+    skills?: RuntimeSkillMeta[];
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed loading runtime skills.');
+  }
+  return data.skills ?? [];
+}
+
 export async function fetchAgentTasks(
   authToken: string,
 ): Promise<UserTaskRecord[]> {
@@ -663,6 +792,11 @@ export async function createAgentTask(
     prompt: string;
     title?: string;
     model: AIModelId;
+    patternId?: PatternId;
+    skillNames?: string[];
+    allowMultiModelDebate?: boolean;
+    fallbackPolicy?: FallbackPolicy;
+    repoSkillsOptIn?: boolean;
     conversationId?: string;
     idempotencyKey?: string;
     githubRepo?: string;
@@ -690,10 +824,75 @@ export async function createAgentTask(
   return { task: data.task, deduplicated: data.deduplicated };
 }
 
+export async function pauseAgentTask(
+  authToken: string,
+  taskId: string,
+  reason?: string,
+): Promise<void> {
+  const res = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/pause`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${authToken}`,
+    },
+    body: JSON.stringify({ ...(reason ? { reason } : {}) }),
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data.error || 'Failed pausing task.');
+  }
+}
+
+export async function resumeAgentTask(
+  authToken: string,
+  taskId: string,
+): Promise<void> {
+  const res = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/resume`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${authToken}` },
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data.error || 'Failed resuming task.');
+  }
+}
+
+export async function switchAgentTaskProvider(
+  authToken: string,
+  taskId: string,
+  model: AIModelId,
+  provider?: AIProviderId,
+): Promise<{
+  provider: AIProviderId;
+  model: AIModelId;
+}> {
+  const res = await fetch(
+    `/api/tasks/${encodeURIComponent(taskId)}/switch-provider`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`,
+      },
+      body: JSON.stringify({ model, ...(provider ? { provider } : {}) }),
+    },
+  );
+  const data = (await res.json().catch(() => ({}))) as {
+    provider?: AIProviderId;
+    model?: AIModelId;
+    error?: string;
+  };
+  if (!res.ok || !data.provider || !data.model) {
+    throw new Error(data.error || 'Failed switching provider at safe boundary.');
+  }
+  return { provider: data.provider, model: data.model };
+}
+
 export async function decideAgentTaskApproval(
   authToken: string,
   taskId: string,
   decision: 'approved' | 'rejected',
+  binding?: { proposalId?: string; proposalHash?: string },
 ): Promise<void> {
   const res = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/approve`, {
     method: 'POST',
@@ -701,7 +900,11 @@ export async function decideAgentTaskApproval(
       'Content-Type': 'application/json',
       Authorization: `Bearer ${authToken}`,
     },
-    body: JSON.stringify({ decision }),
+    body: JSON.stringify({
+      decision,
+      ...(binding?.proposalId ? { proposalId: binding.proposalId } : {}),
+      ...(binding?.proposalHash ? { proposalHash: binding.proposalHash } : {}),
+    }),
   });
   const data = (await res.json().catch(() => ({}))) as { error?: string };
   if (!res.ok) {

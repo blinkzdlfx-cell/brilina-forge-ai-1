@@ -16,6 +16,12 @@ import {
   type Part,
 } from '@google/genai';
 import type { AIModelId, AIProviderId, TokenUsage } from '../types';
+import { redactSecrets } from '../redaction';
+import {
+  classifyProviderError,
+  StructuredProviderError,
+  type DetailedTokenUsage,
+} from './errors';
 import {
   resolveProviderCredentials,
   type ResolvedProviderCredentials,
@@ -62,6 +68,24 @@ export function createServerGeminiClient(
   });
 }
 
+export async function generateGeminiEmbeddings(
+  ai: GoogleGenAI,
+  texts: string[],
+  model: string = 'gemini-embedding-2',
+  dimensions: number = 768,
+): Promise<number[][]> {
+  const vectors: number[][] = [];
+  for (const text of texts) {
+    const result = await ai.models.embedContent({
+      model,
+      contents: text,
+      config: { outputDimensionality: dimensions },
+    });
+    vectors.push(result.embeddings?.[0]?.values ?? []);
+  }
+  return vectors;
+}
+
 export function mapThinkingLevel(level?: string): ThinkingLevel {
   switch (level) {
     case 'LOW':
@@ -77,20 +101,8 @@ export function mapThinkingLevel(level?: string): ThinkingLevel {
 }
 
 export function formatGeminiError(err: unknown): string {
-  const raw = err instanceof Error ? err.message : String(err);
-  if (raw.includes('API_KEY_INVALID') || raw.includes('400')) {
-    return 'Invalid request or Gemini API key. Check GEMINI_API_KEY in Settings > Secrets or your BYOK key.';
-  }
-  if (raw.includes('PERMISSION_DENIED') || raw.includes('403')) {
-    return 'Permission denied by Gemini API. Verify your GEMINI_API_KEY permissions.';
-  }
-  if (raw.includes('RESOURCE_EXHAUSTED') || raw.includes('429')) {
-    return 'Rate limit or quota reached for this Gemini model. Wait briefly or switch to gemini-3.1-flash-lite.';
-  }
-  if (raw.includes('NOT_FOUND') || raw.includes('404')) {
-    return 'Selected Gemini model was not found. Switch to gemini-4-hydrogen.';
-  }
-  return raw || 'An error occurred while calling Gemini.';
+  const classified = classifyProviderError({ provider: 'gemini', err });
+  return classified.message;
 }
 
 export function formatMessageWithAttachments(msg: UnifiedChatMessage): string {
@@ -294,8 +306,17 @@ export function buildOpenAICompatibleUpstreamRequest(
   throw new Error(`Unsupported OpenAI-compatible provider: ${provider}`);
 }
 
+function combineSignals(timeoutMs: number, signal?: AbortSignal): AbortSignal {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  if (!signal) return timeoutSignal;
+  if (typeof AbortSignal.any === 'function') {
+    return AbortSignal.any([signal, timeoutSignal]);
+  }
+  return signal;
+}
+
 /**
- * Unified non-streaming text generation used by LangGraph.js agent nodes across
+ * Unified non-streaming text generation used by agent nodes across
  * Gemini, Groq, Cloudflare Workers AI, and Hugging Face.
  */
 export async function generateUnifiedCompletion(params: {
@@ -303,99 +324,167 @@ export async function generateUnifiedCompletion(params: {
   provider: AIProviderId;
   systemInstruction: string;
   prompt: string;
+  credentials?: ResolvedProviderCredentials;
   byok?: { apiKey: string; accountId?: string } | null;
   jsonMode?: boolean;
   thinkingLevel?: 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH';
-}): Promise<{ text: string; usage?: TokenUsage }> {
-  const credentials = resolveProviderCredentials({
-    provider: params.provider,
-    byok: params.byok,
-  });
-
-  if (params.provider === 'gemini') {
-    const ai = createServerGeminiClient(credentials.apiKey);
-    const response = await ai.models.generateContent({
-      model: params.model,
-      contents: params.prompt,
-      config: {
-        systemInstruction: params.systemInstruction,
-        ...(params.model !== 'gemini-3.1-flash-lite'
-          ? {
-              thinkingConfig: {
-                thinkingLevel: mapThinkingLevel(params.thinkingLevel || 'MEDIUM'),
-              },
-            }
-          : {}),
-        ...(params.jsonMode ? { responseMimeType: 'application/json' } : {}),
-      },
-    });
-
-    const usageMeta = response.usageMetadata;
-    return {
-      text: response.text ?? '',
-      usage: usageMeta
-        ? {
-            promptTokens: usageMeta.promptTokenCount ?? 0,
-            outputTokens: usageMeta.candidatesTokenCount ?? 0,
-            totalTokens: usageMeta.totalTokenCount ?? 0,
-          }
-        : undefined,
-    };
-  }
-
-  const { endpoint, headers, payload } = buildOpenAICompatibleUpstreamRequest(
-    {
-      model: params.model,
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}): Promise<{
+  text: string;
+  usage: DetailedTokenUsage;
+  credentialSource: 'byok' | 'system';
+}> {
+  const credentials =
+    params.credentials ??
+    resolveProviderCredentials({
       provider: params.provider,
-      credentials,
-      systemInstruction: params.systemInstruction,
-      messages: [{ role: 'user', content: params.prompt }],
-      jsonMode: params.jsonMode,
-    },
-    false,
-  );
+      byok: params.byok,
+    });
+  const timeoutMs = params.timeoutMs ?? 45_000;
+  const effectiveSignal = combineSignals(timeoutMs, params.signal);
 
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(payload),
-  });
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(
-      `${params.provider} upstream error (${res.status}): ${errText.slice(0, 220)}`,
+  try {
+    if (params.provider === 'gemini') {
+      const ai = createServerGeminiClient(credentials.apiKey);
+      const response = await ai.models.generateContent({
+        model: params.model,
+        contents: params.prompt,
+        config: {
+          abortSignal: effectiveSignal,
+          systemInstruction: params.systemInstruction,
+          ...(params.model !== 'gemini-3.1-flash-lite'
+            ? {
+                thinkingConfig: {
+                  thinkingLevel: mapThinkingLevel(params.thinkingLevel || 'MEDIUM'),
+                },
+              }
+            : {}),
+          ...(params.jsonMode ? { responseMimeType: 'application/json' } : {}),
+        },
+      });
+
+      const usageMeta = response.usageMetadata as
+        | {
+            promptTokenCount?: number;
+            candidatesTokenCount?: number;
+            thoughtsTokenCount?: number;
+            totalTokenCount?: number;
+          }
+        | undefined;
+
+      const text = response.text ?? '';
+      if (usageMeta) {
+        const promptTokens = usageMeta.promptTokenCount ?? 0;
+        const outputTokens = usageMeta.candidatesTokenCount ?? 0;
+        const thinkingTokens = usageMeta.thoughtsTokenCount ?? 0;
+        const totalTokens =
+          usageMeta.totalTokenCount ?? promptTokens + outputTokens + thinkingTokens;
+        return {
+          text,
+          credentialSource: credentials.source,
+          usage: {
+            promptTokens,
+            outputTokens,
+            thinkingTokens,
+            totalTokens,
+            source: 'reported',
+          },
+        };
+      }
+
+      return {
+        text,
+        credentialSource: credentials.source,
+        usage: {
+          promptTokens: 0,
+          outputTokens: 0,
+          thinkingTokens: 0,
+          totalTokens: 0,
+          source: 'unknown',
+        },
+      };
+    }
+
+    const { endpoint, headers, payload } = buildOpenAICompatibleUpstreamRequest(
+      {
+        model: params.model,
+        provider: params.provider,
+        credentials,
+        systemInstruction: params.systemInstruction,
+        messages: [{ role: 'user', content: params.prompt }],
+        jsonMode: params.jsonMode,
+      },
+      false,
     );
-  }
 
-  const data = (await res.json()) as {
-    result?: { response?: string };
-    response?: string;
-    choices?: Array<{ message?: { content?: string } }>;
-    usage?: {
-      prompt_tokens?: number;
-      completion_tokens?: number;
-      total_tokens?: number;
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+      signal: effectiveSignal,
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw classifyProviderError({
+        provider: params.provider,
+        err: errText || `HTTP ${res.status}`,
+        httpStatus: res.status,
+        retryAfterHeader: res.headers.get('retry-after'),
+        secretsToRedact: [credentials.apiKey],
+      });
+    }
+
+    const data = (await res.json()) as {
+      result?: { response?: string };
+      response?: string;
+      choices?: Array<{ message?: { content?: string } }>;
+      usage?: {
+        prompt_tokens?: number;
+        completion_tokens?: number;
+        total_tokens?: number;
+        completion_tokens_details?: { reasoning_tokens?: number };
+      };
     };
-  };
 
-  const text =
-    data.choices?.[0]?.message?.content ??
-    data.result?.response ??
-    data.response ??
-    '';
-  const pt = data.usage?.prompt_tokens ?? 0;
-  const ot = data.usage?.completion_tokens ?? 0;
-  return {
-    text,
-    usage:
-      pt || ot
+    const text =
+      data.choices?.[0]?.message?.content ??
+      data.result?.response ??
+      data.response ??
+      '';
+    const pt = data.usage?.prompt_tokens ?? 0;
+    const ot = data.usage?.completion_tokens ?? 0;
+    const tt = data.usage?.completion_tokens_details?.reasoning_tokens ?? 0;
+    const reported = Boolean(data.usage && (pt > 0 || ot > 0 || (data.usage.total_tokens ?? 0) > 0));
+    return {
+      text,
+      credentialSource: credentials.source,
+      usage: reported
         ? {
             promptTokens: pt,
             outputTokens: ot,
+            thinkingTokens: tt,
             totalTokens: data.usage?.total_tokens ?? pt + ot,
+            source: 'reported',
           }
-        : undefined,
-  };
+        : {
+            promptTokens: 0,
+            outputTokens: 0,
+            thinkingTokens: 0,
+            totalTokens: 0,
+            source: 'unknown',
+          },
+    };
+  } catch (err) {
+    if (err instanceof StructuredProviderError) {
+      throw err;
+    }
+    throw classifyProviderError({
+      provider: params.provider,
+      err,
+      secretsToRedact: [credentials.apiKey],
+    });
+  }
 }
 
 /**
@@ -406,6 +495,7 @@ export async function verifyProviderApiKey(params: {
   provider: AIProviderId;
   apiKey: string;
   accountId?: string;
+  timeoutMs?: number;
 }): Promise<{
   valid: boolean;
   status: 'connected' | 'invalid' | 'unavailable';
@@ -415,11 +505,13 @@ export async function verifyProviderApiKey(params: {
   if (!key) {
     return { valid: false, status: 'invalid', message: 'API key is empty.' };
   }
+  const signal = AbortSignal.timeout(params.timeoutMs ?? 12_000);
 
   try {
     if (params.provider === 'gemini') {
       const res = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen?key=${encodeURIComponent(key)}`,
+        { signal },
       );
       if (res.ok) {
         return {
@@ -430,7 +522,7 @@ export async function verifyProviderApiKey(params: {
       }
       return {
         valid: false,
-        status: res.status === 400 || res.status === 403 ? 'invalid' : 'unavailable',
+        status: res.status === 400 || res.status === 401 || res.status === 403 ? 'invalid' : 'unavailable',
         message: `Gemini check returned HTTP ${res.status}.`,
       };
     }
@@ -438,6 +530,7 @@ export async function verifyProviderApiKey(params: {
     if (params.provider === 'groq') {
       const res = await fetch('https://api.groq.com/openai/v1/models', {
         headers: { Authorization: `Bearer ${key}` },
+        signal,
       });
       return res.ok
         ? { valid: true, status: 'connected', message: 'Groq API key verified.' }
@@ -459,7 +552,7 @@ export async function verifyProviderApiKey(params: {
       }
       const res = await fetch(
         `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/models/search?per_page=1`,
-        { headers: { Authorization: `Bearer ${key}` } },
+        { headers: { Authorization: `Bearer ${key}` }, signal },
       );
       return res.ok
         ? {
@@ -476,6 +569,7 @@ export async function verifyProviderApiKey(params: {
 
     const res = await fetch('https://huggingface.co/api/whoami-v2', {
       headers: { Authorization: `Bearer ${key}` },
+      signal,
     });
     return res.ok
       ? { valid: true, status: 'connected', message: 'Hugging Face token verified.' }
@@ -488,8 +582,10 @@ export async function verifyProviderApiKey(params: {
     return {
       valid: false,
       status: 'unavailable',
-      message:
+      message: redactSecrets(
         err instanceof Error ? err.message : 'Network error verifying provider key.',
+        [key],
+      ),
     };
   }
 }

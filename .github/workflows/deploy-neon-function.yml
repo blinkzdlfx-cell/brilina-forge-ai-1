@@ -7,8 +7,10 @@ on:
     paths:
       - "neon/functions/**"
       - "src/server/**"
+      - "src/agent/**"
       - "src/lib/**"
       - "src/inngest/**"
+      - "skills/**"
       - "package.json"
       - "bun.lock"
       - ".github/workflows/deploy-neon-function.yml"

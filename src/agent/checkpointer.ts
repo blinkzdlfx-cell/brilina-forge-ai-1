@@ -211,6 +211,14 @@ export class NeonCheckpointSaver extends BaseCheckpointSaver {
     const parentCheckpointId =
       (config.configurable?.checkpoint_id as string | undefined) ?? null;
 
+    const channels = (checkpoint as unknown as { channel_values?: Record<string, unknown> })
+      .channel_values;
+    if (channels && 'byok' in channels && channels.byok != null) {
+      throw new Error(
+        'Security policy violation: raw credential channel "byok" must never be checkpointed.',
+      );
+    }
+
     const [checkpointType, checkpointBytes] =
       await this.serde.dumpsTyped(checkpoint);
     const [metadataType, metadataBytes] =
@@ -253,6 +261,11 @@ export class NeonCheckpointSaver extends BaseCheckpointSaver {
 
     for (let i = 0; i < writes.length; i += 1) {
       const [channel, value] = writes[i];
+      if (channel === 'byok') {
+        throw new Error(
+          'Security policy violation: raw credential channel "byok" cannot be written to checkpoint writes.',
+        );
+      }
       const idx =
         channel in WRITES_IDX_MAP ? WRITES_IDX_MAP[channel] : i;
       const [valueType, valueBytes] = await this.serde.dumpsTyped(value);

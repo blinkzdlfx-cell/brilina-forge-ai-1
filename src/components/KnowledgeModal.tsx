@@ -1,13 +1,24 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ChevronDown,
+  ChevronRight,
   Database,
   FileUp,
   Loader2,
   Plus,
+  RefreshCw,
+  RotateCcw,
   Search,
   Trash2,
 } from 'lucide-react';
-import { embedSearchQuery, indexKnowledgeDocument } from '../lib/gemini';
+import {
+  embedSearchQuery,
+  fetchRagSpaces,
+  indexKnowledgeDocument,
+  triggerRagReindex,
+  type EmbeddingSpaceMeta,
+  type ReindexJobMeta,
+} from '../lib/gemini';
 import {
   searchKnowledgeChunks,
   type KnowledgeChunk,
@@ -32,6 +43,45 @@ interface KnowledgeModalProps {
   onClearAll: () => void;
 }
 
+const DEFAULT_FALLBACK_SPACES: EmbeddingSpaceMeta[] = [
+  {
+    spaceId: 'gemini:gemini-embedding-2:v1:768',
+    provider: 'gemini',
+    model: 'gemini-embedding-2',
+    modelVersion: 'v1',
+    dimensions: 768,
+    indexVersion: 1,
+    label: 'Gemini Embedding 2 (768d — HNSW primary)',
+  },
+  {
+    spaceId: 'gemini:gemini-embedding-2:v1:1536',
+    provider: 'gemini',
+    model: 'gemini-embedding-2',
+    modelVersion: 'v1',
+    dimensions: 1536,
+    indexVersion: 2,
+    label: 'Gemini Embedding 2 High-Res (1536d — alternate space)',
+  },
+  {
+    spaceId: 'cloudflare:@cf/baai/bge-base-en-v1.5:v1:768',
+    provider: 'cloudflare',
+    model: '@cf/baai/bge-base-en-v1.5',
+    modelVersion: 'v1',
+    dimensions: 768,
+    indexVersion: 1,
+    label: 'Cloudflare BGE Base EN v1.5 (768d)',
+  },
+  {
+    spaceId: 'huggingface:BAAI/bge-small-en-v1.5:v1:384',
+    provider: 'huggingface',
+    model: 'BAAI/bge-small-en-v1.5',
+    modelVersion: 'v1',
+    dimensions: 384,
+    indexVersion: 1,
+    label: 'Hugging Face BGE Small EN v1.5 (384d)',
+  },
+];
+
 export function KnowledgeModal({
   open,
   onOpenChange,
@@ -51,12 +101,53 @@ export function KnowledgeModal({
   const [searchHits, setSearchHits] = useState<VectorSearchHit[]>([]);
   const [searchError, setSearchError] = useState<string | null>(null);
 
+  const [supportedSpaces, setSupportedSpaces] = useState<EmbeddingSpaceMeta[]>(
+    DEFAULT_FALLBACK_SPACES,
+  );
+  const [activeSpace, setActiveSpace] = useState<EmbeddingSpaceMeta>(
+    DEFAULT_FALLBACK_SPACES[0],
+  );
+  const [selectedSpaceId, setSelectedSpaceId] = useState<string>(
+    DEFAULT_FALLBACK_SPACES[0].spaceId,
+  );
+  const [reindexOpen, setReindexOpen] = useState(false);
+  const [targetReindexSpaceId, setTargetReindexSpaceId] = useState<string>(
+    DEFAULT_FALLBACK_SPACES[1].spaceId,
+  );
+  const [activeJob, setActiveJob] = useState<ReindexJobMeta | null>(null);
+  const [reindexBusy, setReindexBusy] = useState(false);
+  const [reindexError, setReindexError] = useState<string | null>(null);
+
   const fileRef = useRef<HTMLInputElement>(null);
+
+  const loadSpaces = async () => {
+    try {
+      const res = await fetchRagSpaces(authToken);
+      if (res.supportedSpaces.length > 0) {
+        setSupportedSpaces(res.supportedSpaces);
+      }
+      if (res.activeSpace) {
+        setActiveSpace(res.activeSpace);
+        setSelectedSpaceId(res.activeSpace.spaceId);
+      }
+      if (res.jobs.length > 0) {
+        setActiveJob(res.jobs[0]);
+      }
+    } catch {
+      // Keep local defaults if offline
+    }
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    void loadSpaces();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, authToken]);
 
   const groupedDocs = useMemo(() => {
     const map = new Map<
       string,
-      { docId: string; title: string; source: string; count: number }
+      { docId: string; title: string; source: string; count: number; spaceId?: string }
     >();
     for (const chunk of chunks) {
       const existing = map.get(chunk.docId);
@@ -68,6 +159,7 @@ export function KnowledgeModal({
           title: chunk.title,
           source: chunk.source,
           count: 1,
+          spaceId: chunk.spaceId,
         });
       }
     }
@@ -87,6 +179,7 @@ export function KnowledgeModal({
         title: docTitle.trim() || 'Knowledge Note',
         source,
         content: docContent,
+        spaceId: selectedSpaceId,
         authToken,
       });
       onAddChunks(result.chunks);
@@ -124,6 +217,7 @@ export function KnowledgeModal({
       const { queryEmbedding, remoteMatches } = await embedSearchQuery(
         searchQuery.trim(),
         authToken,
+        selectedSpaceId,
       );
       if (remoteMatches.length > 0) {
         setSearchHits(
@@ -153,16 +247,42 @@ export function KnowledgeModal({
     }
   };
 
+  const handleReindexAction = async (
+    action: 'start' | 'step' | 'cutover' | 'rollback',
+  ) => {
+    if (!authToken) return;
+    setReindexBusy(true);
+    setReindexError(null);
+    try {
+      const job = await triggerRagReindex(authToken, {
+        action,
+        targetSpaceId: action === 'start' ? targetReindexSpaceId : undefined,
+        jobId: action !== 'start' ? activeJob?.jobId : undefined,
+        batchSize: 10,
+      });
+      setActiveJob(job);
+      if (action === 'cutover' || action === 'rollback') {
+        await loadSpaces();
+      }
+    } catch (err) {
+      setReindexError(
+        err instanceof Error ? err.message : 'Re-index operation failed.',
+      );
+    } finally {
+      setReindexBusy(false);
+    }
+  };
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl max-h-[88vh] overflow-y-auto">
+      <DialogContent className="w-[calc(100vw-1.5rem)] max-w-2xl max-h-[88vh] overflow-y-auto p-4 sm:p-6">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Database className="h-5 w-5 text-[#2f7bff]" />
             <span>Project knowledge</span>
           </DialogTitle>
           <DialogDescription>
-            Add documents and notes that Brilina can reference when answering questions in your conversations.
+            Add documents and notes grounded in explicit vector embedding spaces.
           </DialogDescription>
         </DialogHeader>
 
@@ -174,7 +294,147 @@ export function KnowledgeModal({
           className="hidden"
         />
 
-        <div className="mt-4 space-y-5">
+        <div className="mt-4 space-y-4">
+          {/* Active Embedding Space Indicator & Space Selector */}
+          <div className="rounded-xl border border-zinc-800 bg-[#0b0b0b] p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-zinc-400">Active index space</span>
+              <span className="font-mono tabular-nums text-zinc-200">
+                {activeSpace.provider} · {activeSpace.model} ·{' '}
+                {activeSpace.dimensions}d
+              </span>
+            </div>
+            <div className="space-y-1">
+              <label
+                htmlFor="rag-space-select"
+                className="block text-[11px] font-medium text-zinc-400"
+              >
+                Vector space for indexing &amp; search
+              </label>
+              <select
+                id="rag-space-select"
+                value={selectedSpaceId}
+                onChange={(e) => setSelectedSpaceId(e.target.value)}
+                className="h-9 w-full rounded-lg border border-zinc-800 bg-black px-3 text-xs text-white focus:border-zinc-700 focus:outline-none"
+              >
+                {supportedSpaces.map((s) => (
+                  <option key={s.spaceId} value={s.spaceId}>
+                    {s.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {authToken && (
+              <div className="border-t border-zinc-800/80 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setReindexOpen((prev) => !prev)}
+                  className="flex items-center gap-1.5 text-xs font-medium text-zinc-300 hover:text-white cursor-pointer"
+                >
+                  {reindexOpen ? (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  )}
+                  <span>Resumable Space Re-Index &amp; Cutover</span>
+                </button>
+
+                {reindexOpen && (
+                  <div className="mt-3 space-y-3 border-t border-zinc-800/80 pt-3">
+                    <div className="flex flex-wrap items-end gap-2">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <label
+                          htmlFor="reindex-target-space"
+                          className="block text-[11px] text-zinc-400"
+                        >
+                          Target embedding space
+                        </label>
+                        <select
+                          id="reindex-target-space"
+                          value={targetReindexSpaceId}
+                          onChange={(e) => setTargetReindexSpaceId(e.target.value)}
+                          className="h-9 w-full rounded-lg border border-zinc-800 bg-black px-2.5 text-xs text-white focus:border-zinc-700 focus:outline-none"
+                        >
+                          {supportedSpaces.map((s) => (
+                            <option key={s.spaceId} value={s.spaceId}>
+                              {s.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={reindexBusy}
+                        onClick={() => void handleReindexAction('start')}
+                        className="h-9 text-xs whitespace-nowrap shrink-0"
+                      >
+                        Start Re-Index
+                      </Button>
+                    </div>
+
+                    {activeJob && (
+                      <div className="rounded-lg border border-zinc-800 bg-black p-3 space-y-2 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-mono text-zinc-300">
+                            Status: {activeJob.status}
+                          </span>
+                          <span className="font-mono tabular-nums text-zinc-400">
+                            {activeJob.processedChunks}/{activeJob.totalChunks} chunks
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-zinc-500 font-mono truncate">
+                          {activeJob.sourceSpaceId} → {activeJob.targetSpace.spaceId}
+                        </p>
+                        {activeJob.errorMessage && (
+                          <p className="text-xs text-red-400">{activeJob.errorMessage}</p>
+                        )}
+                        <div className="flex flex-wrap gap-2 pt-1">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={reindexBusy}
+                            onClick={() => void handleReindexAction('step')}
+                            className="h-8 gap-1 text-xs whitespace-nowrap shrink-0"
+                          >
+                            <RefreshCw className="h-3 w-3" />
+                            <span>Step Batch</span>
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={reindexBusy}
+                            onClick={() => void handleReindexAction('cutover')}
+                            className="h-8 text-xs whitespace-nowrap shrink-0"
+                          >
+                            Commit Cutover
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            disabled={reindexBusy}
+                            onClick={() => void handleReindexAction('rollback')}
+                            className="h-8 gap-1 text-xs text-zinc-400 hover:text-amber-300 whitespace-nowrap shrink-0"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            <span>Rollback</span>
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+
+                    {reindexError && (
+                      <p className="text-xs text-red-400">{reindexError}</p>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
           {/* Add Document Form */}
           <div className="rounded-xl border border-zinc-800 bg-[#0c0c0c] p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
@@ -187,7 +447,7 @@ export function KnowledgeModal({
                 size="sm"
                 disabled={indexing}
                 onClick={() => fileRef.current?.click()}
-                className="gap-1.5 text-xs"
+                className="gap-1.5 text-xs whitespace-nowrap shrink-0"
               >
                 <FileUp className="h-3.5 w-3.5" />
                 <span>Upload Text/MD</span>
@@ -222,7 +482,7 @@ export function KnowledgeModal({
                 size="sm"
                 disabled={indexing || !content.trim()}
                 onClick={() => void handleIndex(title, content, 'note')}
-                className="gap-1.5"
+                className="gap-1.5 whitespace-nowrap shrink-0"
               >
                 {indexing ? (
                   <>
@@ -251,14 +511,14 @@ export function KnowledgeModal({
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search for information across your saved documents..."
                 aria-label="Search project knowledge"
-                className="h-9 flex-1 rounded-lg border border-zinc-800 bg-black px-3 text-sm text-white placeholder:text-zinc-500 focus:border-zinc-700 focus:outline-none"
+                className="h-9 min-w-0 flex-1 rounded-lg border border-zinc-800 bg-black px-3 text-sm text-white placeholder:text-zinc-500 focus:border-zinc-700 focus:outline-none"
               />
               <Button
                 type="submit"
                 variant="secondary"
                 size="sm"
                 disabled={searching || !searchQuery.trim()}
-                className="gap-1.5"
+                className="gap-1.5 whitespace-nowrap shrink-0"
               >
                 {searching ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -300,7 +560,7 @@ export function KnowledgeModal({
           {/* Indexed Documents List */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-medium text-white">
+              <h3 className="text-sm font-medium text-white tabular-nums">
                 Saved documents ({groupedDocs.length} docs · {chunks.length}{' '}
                 document sections)
               </h3>
@@ -332,7 +592,8 @@ export function KnowledgeModal({
                         {doc.title}
                       </p>
                       <p className="text-xs text-zinc-500 tabular-nums">
-                        {doc.source}
+                        {doc.source} · {doc.count} sections
+                        {doc.spaceId ? ` · ${doc.spaceId}` : ''}
                       </p>
                     </div>
                     <button

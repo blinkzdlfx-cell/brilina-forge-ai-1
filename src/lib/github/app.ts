@@ -152,6 +152,13 @@ function githubApiHeaders(bearerToken?: string): Record<string, string> {
   return headers;
 }
 
+async function githubFetch(url: string, init: RequestInit = {}): Promise<Response> {
+  return fetch(url, {
+    ...init,
+    signal: init.signal ?? AbortSignal.timeout(20_000),
+  });
+}
+
 /**
  * Exchanges GitHub App JWT for a short-lived Installation Access Token.
  * Cached in memory only on the server; never persisted or returned to clients.
@@ -580,6 +587,9 @@ export async function commitFilesAndOptionalPullRequest(params: {
   files: Array<{ path: string; content: string }>;
   prTitle?: string;
   prBody?: string;
+  expectedHeadSha?: string;
+  skipCommitIfHeadMatchesSha?: string;
+  existingPrUrl?: string;
   env?: GitHubAppEnv;
 }): Promise<{ branch: string; commitSha: string; prUrl?: string }> {
   if (
@@ -609,7 +619,7 @@ export async function commitFilesAndOptionalPullRequest(params: {
   };
 
   // 1. Inspect repo to verify real default branch
-  const repoRes = await fetch(
+  const repoRes = await githubFetch(
     `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}`,
     { headers },
   );
@@ -625,7 +635,7 @@ export async function commitFilesAndOptionalPullRequest(params: {
   );
 
   // 2. Get base branch commit & tree SHA
-  const baseRefRes = await fetch(
+  const baseRefRes = await githubFetch(
     `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/git/ref/heads/${encodeURIComponent(safeBaseBranch)}`,
     { headers },
   );
@@ -640,7 +650,7 @@ export async function commitFilesAndOptionalPullRequest(params: {
     throw new Error('Base branch ref did not include a commit SHA.');
   }
 
-  const baseCommitRes = await fetch(
+  const baseCommitRes = await githubFetch(
     `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/git/commits/${baseCommitSha}`,
     { headers },
   );
@@ -652,13 +662,14 @@ export async function commitFilesAndOptionalPullRequest(params: {
     throw new Error('Could not resolve base tree SHA.');
   }
 
-  // 3. Create or verify non-default working branch
-  const existingTargetRes = await fetch(
+  // 3. Create or verify non-default working branch + CAS expected head check
+  const existingTargetRes = await githubFetch(
     `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/git/ref/heads/${encodeURIComponent(safeTargetBranch)}`,
     { headers },
   );
   let parentCommitSha = baseCommitSha;
   let parentTreeSha = baseTreeSha;
+  let commitSha: string | undefined;
 
   if (existingTargetRes.ok) {
     const existingData = (await existingTargetRes.json()) as {
@@ -666,15 +677,36 @@ export async function commitFilesAndOptionalPullRequest(params: {
     };
     if (existingData.object?.sha) {
       parentCommitSha = existingData.object.sha;
-      const cRes = await fetch(
-        `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/git/commits/${parentCommitSha}`,
-        { headers },
-      );
-      const cData = (await cRes.json()) as { tree?: { sha?: string } };
-      if (cData.tree?.sha) parentTreeSha = cData.tree.sha;
+      if (
+        params.expectedHeadSha &&
+        parentCommitSha !== params.expectedHeadSha &&
+        parentCommitSha !== params.skipCommitIfHeadMatchesSha
+      ) {
+        throw new Error(
+          `Expected head SHA conflict on "${safeTargetBranch}": expected ${params.expectedHeadSha}, got ${parentCommitSha}.`,
+        );
+      }
+      if (
+        params.skipCommitIfHeadMatchesSha &&
+        parentCommitSha === params.skipCommitIfHeadMatchesSha
+      ) {
+        commitSha = parentCommitSha;
+      } else {
+        const cRes = await githubFetch(
+          `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/git/commits/${parentCommitSha}`,
+          { headers },
+        );
+        const cData = (await cRes.json()) as { tree?: { sha?: string } };
+        if (cData.tree?.sha) parentTreeSha = cData.tree.sha;
+      }
     }
   } else {
-    const createRefRes = await fetch(
+    if (params.expectedHeadSha) {
+      throw new Error(
+        `Expected head SHA conflict: branch "${safeTargetBranch}" no longer exists.`,
+      );
+    }
+    const createRefRes = await githubFetch(
       `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/git/refs`,
       {
         method: 'POST',
@@ -693,128 +725,143 @@ export async function commitFilesAndOptionalPullRequest(params: {
     }
   }
 
-  // 4. Create blobs & tree atomically
-  const treeEntries: Array<{
-    path: string;
-    mode: '100644';
-    type: 'blob';
-    sha: string;
-  }> = [];
+  // 4 & 5. Create blobs, tree, commit & fast-forward branch ref unless already committed
+  if (!commitSha) {
+    const treeEntries: Array<{
+      path: string;
+      mode: '100644';
+      type: 'blob';
+      sha: string;
+    }> = [];
 
-  for (const file of params.files) {
-    const safePath = validateSafeGitHubFilePath(file.path);
-    if (!safePath) {
-      throw new Error(`Invalid file path in commit: ${file.path}`);
-    }
-    const blobRes = await fetch(
-      `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/git/blobs`,
-      {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          content: file.content,
-          encoding: 'utf-8',
-        }),
-      },
-    );
-    if (!blobRes.ok) {
-      throw new Error(`Failed creating git blob for ${safePath}.`);
-    }
-    const blob = (await blobRes.json()) as { sha?: string };
-    if (!blob.sha) {
-      throw new Error(`GitHub did not return blob SHA for ${safePath}.`);
-    }
-    treeEntries.push({
-      path: safePath,
-      mode: '100644',
-      type: 'blob',
-      sha: blob.sha,
-    });
-  }
-
-  const newTreeRes = await fetch(
-    `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/git/trees`,
-    {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        base_tree: parentTreeSha,
-        tree: treeEntries,
-      }),
-    },
-  );
-  if (!newTreeRes.ok) {
-    throw new Error(`Failed creating git tree (${newTreeRes.status}).`);
-  }
-  const newTree = (await newTreeRes.json()) as { sha?: string };
-  if (!newTree.sha) {
-    throw new Error('GitHub did not return tree SHA.');
-  }
-
-  // 5. Create commit & update working branch ref
-  const newCommitRes = await fetch(
-    `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/git/commits`,
-    {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        message: params.commitMessage,
-        tree: newTree.sha,
-        parents: [parentCommitSha],
-      }),
-    },
-  );
-  if (!newCommitRes.ok) {
-    throw new Error(`Failed creating git commit (${newCommitRes.status}).`);
-  }
-  const newCommit = (await newCommitRes.json()) as { sha?: string };
-  if (!newCommit.sha) {
-    throw new Error('GitHub did not return commit SHA.');
-  }
-
-  const updateRefRes = await fetch(
-    `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/git/refs/heads/${encodeURIComponent(safeTargetBranch)}`,
-    {
-      method: 'PATCH',
-      headers,
-      body: JSON.stringify({ sha: newCommit.sha, force: false }),
-    },
-  );
-  if (!updateRefRes.ok) {
-    throw new Error(`Failed updating branch ref (${updateRefRes.status}).`);
-  }
-
-  // 6. Optionally open a Pull Request when permissionLevel === 'pull-request'
-  let prUrl: string | undefined;
-  if (params.permissionLevel === 'pull-request') {
-    const prRes = await fetch(
-      `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/pulls`,
-      {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          title: params.prTitle || params.commitMessage,
-          head: safeTargetBranch,
-          base: safeBaseBranch,
-          body:
-            params.prBody ||
-            'Automated Pull Request created by Brilina Forge AI after explicit user approval.',
-        }),
-      },
-    );
-    if (!prRes.ok) {
-      const errText = await prRes.text().catch(() => '');
-      throw new Error(
-        `Commit succeeded on ${safeTargetBranch}, but Pull Request creation failed (${prRes.status}): ${errText.slice(0, 160)}`,
+    for (const file of params.files) {
+      const safePath = validateSafeGitHubFilePath(file.path);
+      if (!safePath) {
+        throw new Error(`Invalid file path in commit: ${file.path}`);
+      }
+      const blobRes = await githubFetch(
+        `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/git/blobs`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            content: file.content,
+            encoding: 'utf-8',
+          }),
+        },
       );
+      if (!blobRes.ok) {
+        throw new Error(`Failed creating git blob for ${safePath}.`);
+      }
+      const blob = (await blobRes.json()) as { sha?: string };
+      if (!blob.sha) {
+        throw new Error(`GitHub did not return blob SHA for ${safePath}.`);
+      }
+      treeEntries.push({
+        path: safePath,
+        mode: '100644',
+        type: 'blob',
+        sha: blob.sha,
+      });
     }
-    const prData = (await prRes.json()) as { html_url?: string };
-    prUrl = prData.html_url;
+
+    const newTreeRes = await githubFetch(
+      `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/git/trees`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          base_tree: parentTreeSha,
+          tree: treeEntries,
+        }),
+      },
+    );
+    if (!newTreeRes.ok) {
+      throw new Error(`Failed creating git tree (${newTreeRes.status}).`);
+    }
+    const newTree = (await newTreeRes.json()) as { sha?: string };
+    if (!newTree.sha) {
+      throw new Error('GitHub did not return tree SHA.');
+    }
+
+    const newCommitRes = await githubFetch(
+      `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/git/commits`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          message: params.commitMessage,
+          tree: newTree.sha,
+          parents: [parentCommitSha],
+        }),
+      },
+    );
+    if (!newCommitRes.ok) {
+      throw new Error(`Failed creating git commit (${newCommitRes.status}).`);
+    }
+    const newCommit = (await newCommitRes.json()) as { sha?: string };
+    if (!newCommit.sha) {
+      throw new Error('GitHub did not return commit SHA.');
+    }
+
+    const updateRefRes = await githubFetch(
+      `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/git/refs/heads/${encodeURIComponent(safeTargetBranch)}`,
+      {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ sha: newCommit.sha, force: false }),
+      },
+    );
+    if (!updateRefRes.ok) {
+      throw new Error(`Failed updating branch ref (${updateRefRes.status}).`);
+    }
+    commitSha = newCommit.sha;
+  }
+
+  // 6. Optionally open a Pull Request when permissionLevel === 'pull-request' (never auto-merge)
+  let prUrl: string | undefined = params.existingPrUrl;
+  if (params.permissionLevel === 'pull-request' && !prUrl) {
+    const existingPrRes = await githubFetch(
+      `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/pulls?state=open&head=${encodeURIComponent(`${parsed.owner}:${safeTargetBranch}`)}&base=${encodeURIComponent(safeBaseBranch)}`,
+      { headers },
+    );
+    if (existingPrRes.ok) {
+      const existingPrs = (await existingPrRes.json()) as Array<{ html_url?: string }>;
+      if (existingPrs[0]?.html_url) {
+        prUrl = existingPrs[0].html_url;
+      }
+    }
+
+    if (!prUrl) {
+      const prRes = await githubFetch(
+        `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/pulls`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            title: params.prTitle || params.commitMessage,
+            head: safeTargetBranch,
+            base: safeBaseBranch,
+            body:
+              params.prBody ||
+              'Automated Pull Request created by Brilina Forge AI after explicit user approval.',
+          }),
+        },
+      );
+      if (!prRes.ok) {
+        const errText = await prRes.text().catch(() => '');
+        throw new Error(
+          `Commit succeeded on ${safeTargetBranch}, but Pull Request creation failed (${prRes.status}): ${errText.slice(0, 160)}`,
+        );
+      }
+      const prData = (await prRes.json()) as { html_url?: string };
+      prUrl = prData.html_url;
+    }
   }
 
   return {
     branch: safeTargetBranch,
-    commitSha: newCommit.sha,
+    commitSha,
     prUrl,
   };
 }
