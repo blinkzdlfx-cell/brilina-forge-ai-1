@@ -192,7 +192,7 @@ export const AGENT_PATTERNS: readonly AgentPatternDefinition[] = [
   {
     id: '17',
     slug: '17-hierarchical-teams',
-    label: '17 Multi-agent',
+    label: '17 Hierarchical teams',
     engine: 'delegate-by-role',
     description: 'Organizes specialist agents into bounded teams with clear delegation and reporting lines.',
     defaultMaxCalls: 10,
@@ -202,7 +202,7 @@ export const AGENT_PATTERNS: readonly AgentPatternDefinition[] = [
   {
     id: '18',
     slug: '18-hand-off',
-    label: '18 Supervisory',
+    label: '18 Hand-off',
     engine: 'delegate-by-role',
     description: 'Transfers a well-scoped task and its required context to a designated agent or workflow.',
     defaultMaxCalls: 9,
@@ -212,7 +212,7 @@ export const AGENT_PATTERNS: readonly AgentPatternDefinition[] = [
   {
     id: '19',
     slug: '19-agent-as-tool',
-    label: '19 Hierarchical',
+    label: '19 Agent-as-tool',
     engine: 'delegate-by-role',
     description: 'Invokes a specialized agent as a bounded tool and incorporates its result into the parent task.',
     defaultMaxCalls: 12,
