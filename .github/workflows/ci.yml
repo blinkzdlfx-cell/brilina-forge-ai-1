@@ -34,6 +34,11 @@ jobs:
       - name: Unit and integration tests
         run: bun run test
 
+      - name: Neon PostgreSQL integration contract
+        env:
+          NEON_DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
+        run: bunx tsx --test src/lib/neon/postgresContract.test.ts
+
       - name: Validate first-party skills
         run: bun run skills:lint
 
