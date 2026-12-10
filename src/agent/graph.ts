@@ -646,7 +646,7 @@ export function createBrilinaAgentGraph(
     const budget = new TaskBudgetLedger(state.taskId, {
       maxCalls: currentDossier.budgetSummary.maxCalls,
       maxTokens: Math.max(
-        10_000,
+        0,
         currentDossier.budgetSummary.maxTokens - currentDossier.budgetSummary.usedTokens,
       ),
       maxParallelism: patternDef.defaultMaxParallelism,
