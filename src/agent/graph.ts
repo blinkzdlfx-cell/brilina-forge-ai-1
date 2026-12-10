@@ -926,6 +926,7 @@ export function createBrilinaAgentGraph(
 
   const handleErrorRecovery = async (state: AgentGraphState) => {
     const nextRetry = state.retryCount + 1;
+    // Keep two retries after the initial execution; the third recovery event is terminal.
     const isTerminal = nextRetry > 2;
     if (isTerminal) {
       const updatedPlan = state.plan.map((s) =>
