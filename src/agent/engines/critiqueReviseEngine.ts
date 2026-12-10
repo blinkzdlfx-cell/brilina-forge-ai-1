@@ -67,14 +67,14 @@ export async function runCritiqueReviseEngine(
       taskId: input.taskId,
       userId: input.userId,
       stepNode: 'executePattern',
-      branchOrRole: input.patternId === '08' ? 'self-check' : 'reflection-critique',
+      branchOrRole: input.patternId === '05' ? 'evaluator-optimizer-critique' : 'reflection-critique',
       callSequence: input.callSequenceCounter.value,
       provider: input.provider,
       model: input.model,
       credentials: input.credentials,
       systemInstruction:
-        input.patternId === '08'
-          ? 'Act as a strict code verifier. Identify syntax mistakes, missing edge cases, security issues, or incomplete sections. Reply PASS if zero defects.'
+        input.patternId === '05'
+          ? 'Evaluate the draft against correctness, completeness, safety, and explicit acceptance criteria. Reply PASS if it meets all criteria; otherwise list concrete defects.'
           : 'Reflect critically on clarity, edge cases, completeness, and safety. List concrete improvements.',
       prompt: `Objective:\n${input.prompt}\n\nDraft:\n${draftCall.text}`,
       skillHashes: input.skillHashes,
