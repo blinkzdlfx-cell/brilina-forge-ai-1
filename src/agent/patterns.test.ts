@@ -64,6 +64,37 @@ test('Phase 4: All 20 named patterns (01..20) exist and execute cleanly through 
   }
 });
 
+
+test('Pattern registry follows the agreed 20-pattern taxonomy and rejects unknown identifiers', () => {
+  assert.deepEqual(
+    AGENT_PATTERNS.map((pattern) => pattern.label),
+    [
+      '01 Prompt chaining',
+      '02 Routing',
+      '03 Parallelization',
+      '04 Orchestrator-workers',
+      '05 Evaluator-optimizer',
+      '06 ReAct',
+      '07 Plan-and-execute',
+      '08 Reflection',
+      '09 Tree-of-thoughts',
+      '10 Self-consistency',
+      '11 Tool use',
+      '12 Agentic RAG',
+      '13 Memory',
+      '14 Human-in-the-loop',
+      '15 Guardrails',
+      '16 Supervisor',
+      '17 Hierarchical teams',
+      '18 Hand-off',
+      '19 Agent-as-tool',
+      '20 Debate',
+    ],
+  );
+  assert.throws(() => getPatternDefinition('21'), /Unknown agent pattern/);
+  assert.throws(() => getPatternDefinition('not-a-pattern'), /Unknown agent pattern/);
+});
+
 test('Phase 4: Pattern 02 Routing uses deterministic fast-path and escalates to LLM classifier ONLY when ambiguous', async () => {
   let detCalls = 0;
   const detOut = await executeAgentPattern(
