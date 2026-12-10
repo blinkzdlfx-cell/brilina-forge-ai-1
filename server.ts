@@ -156,6 +156,9 @@ async function startServer() {
     viteMiddlewares = vite.middlewares;
   }
 
+  // TODO(architecture): If Express is deliberately adopted later, replace this Node HTTP
+  // adapter only. Keep src/server/router.ts and its Web Request/Response contract
+  // framework-neutral so Neon Functions and local hosting continue sharing handlers.
   const server = http.createServer(async (req, res) => {
     const reqUrl = req.url || '/';
     const pathname = reqUrl.split('?')[0] || '/';
