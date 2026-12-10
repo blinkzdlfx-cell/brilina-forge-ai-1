@@ -33,7 +33,7 @@ export async function runStepLoopEngine(input: EngineRunInput): Promise<EngineRu
   let planOutline = '';
 
   // Stage A for 07 Plan-and-execute: produce explicit milestone & dependency plan first
-  if (input.patternId === '11' && input.budget.getRemaining('root').calls >= 2) {
+  if (input.patternId === '07' && input.budget.getRemaining('root').calls >= 2) {
     input.callSequenceCounter.value += 1;
     const planCall = await invokeModelWithBudgetAndJournal({
       taskId: input.taskId,
@@ -128,10 +128,7 @@ export async function runStepLoopEngine(input: EngineRunInput): Promise<EngineRu
     credentials: input.credentials,
     systemInstruction: buildBaseSystemInstruction({
       isRepoChange,
-      roleInstruction:
-        input.patternId === '08'
-          ? 'Reflect critically on assumptions, gaps, edge cases, and alternative interpretations before finalizing.'
-          : undefined,
+      roleInstruction: undefined,
       skillGuidance: input.systemSkillGuidance,
     }),
     prompt: [
