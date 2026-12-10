@@ -32,8 +32,8 @@ export async function runStepLoopEngine(input: EngineRunInput): Promise<EngineRu
   let workingContext = input.gatheredContext;
   let planOutline = '';
 
-  // Stage A for 06 Planning: produce explicit milestone & dependency plan first
-  if (input.patternId === '06' && input.budget.getRemaining('root').calls >= 2) {
+  // Stage A for 07 Plan-and-execute: produce explicit milestone & dependency plan first
+  if (input.patternId === '07' && input.budget.getRemaining('root').calls >= 2) {
     input.callSequenceCounter.value += 1;
     const planCall = await invokeModelWithBudgetAndJournal({
       taskId: input.taskId,
@@ -58,11 +58,11 @@ export async function runStepLoopEngine(input: EngineRunInput): Promise<EngineRu
     });
     totalUsage = accumulateUsage(totalUsage, planCall.usage);
     planOutline = planCall.text;
-    decisions.push('Pattern 06 generated explicit dependency plan before synthesis');
+    decisions.push('Pattern 07 generated explicit dependency plan before synthesis');
   }
 
-  // Tool loop for 07 Tool use (strictly bounded & allowlist-enforced)
-  if (input.patternId === '07') {
+  // Tool loop for 11 Tool use (strictly bounded & allowlist-enforced)
+  if (input.patternId === '11') {
     const toolObservations: string[] = [];
     for (let step = 0; step < 2; step += 1) {
       if (input.budget.getRemaining('root').calls < 2) break;
@@ -128,10 +128,7 @@ export async function runStepLoopEngine(input: EngineRunInput): Promise<EngineRu
     credentials: input.credentials,
     systemInstruction: buildBaseSystemInstruction({
       isRepoChange,
-      roleInstruction:
-        input.patternId === '11'
-          ? 'Verify every requirement in the prompt against your output and address all edge cases thoroughly.'
-          : undefined,
+      roleInstruction: undefined,
       skillGuidance: input.systemSkillGuidance,
     }),
     prompt: [
@@ -155,7 +152,7 @@ export async function runStepLoopEngine(input: EngineRunInput): Promise<EngineRu
 
   let latestText = primaryCall.text;
 
-  // Goal-oriented follow-up pass for 11 if criteria unmet & non-repo-change draft mentions TODO/incomplete
+  // Tool-use completion pass: resolve remaining gaps exposed by tool observations.
   if (
     input.patternId === '11' &&
     !isRepoChange &&
@@ -167,14 +164,14 @@ export async function runStepLoopEngine(input: EngineRunInput): Promise<EngineRu
       taskId: input.taskId,
       userId: input.userId,
       stepNode: 'executePattern',
-      branchOrRole: 'goal-loop-refine',
+      branchOrRole: 'tool-observation-refine',
       callSequence: input.callSequenceCounter.value,
       provider: input.provider,
       model: input.model,
       credentials: input.credentials,
       systemInstruction: buildBaseSystemInstruction({
         isRepoChange: false,
-        roleInstruction: 'Resolve every remaining TODO or gap so the deliverable satisfies all acceptance criteria.',
+        roleInstruction: 'Use the tool observations to resolve remaining gaps and verify the requested result.',
       }),
       prompt: `Objective:\n${input.prompt}\n\nCurrent Draft:\n${latestText}`,
       skillHashes: input.skillHashes,

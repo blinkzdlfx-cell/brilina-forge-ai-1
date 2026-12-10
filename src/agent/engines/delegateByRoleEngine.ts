@@ -82,7 +82,7 @@ export async function runDelegateByRoleEngine(
     };
   }
 
-  // Pattern 16 Role-playing: single focused principal engineer/reviewer persona
+  // Pattern 16 Supervisor: single focused supervisory pass
   if (input.patternId === '16') {
     input.callSequenceCounter.value += 1;
     const roleCall = await invokeModelWithBudgetAndJournal({
@@ -97,7 +97,7 @@ export async function runDelegateByRoleEngine(
       systemInstruction: buildBaseSystemInstruction({
         isRepoChange,
         roleInstruction:
-          'Role-Playing Specialist: Act as a Principal Staff Engineer reviewing architecture, invariants, security boundaries, and failure recovery.',
+          'Supervisor: Set scope, identify required specialist work, and check that the resulting plan meets acceptance criteria.',
         skillGuidance: input.systemSkillGuidance,
       }),
       prompt: `Objective:\n${input.prompt}\n\nContext:\n${input.gatheredContext}`,
@@ -193,8 +193,8 @@ export async function runDelegateByRoleEngine(
     }
     decisions.push('Pattern 20 ran opt-in multi-call debate before synthesis');
   } else if (remaining.calls >= 3) {
-    // Pattern 19 Hierarchical demonstrates 2-level nested child reservation (depth=1 -> depth=2 <= maxDepth=2)
-    if (input.patternId === '19' && input.maxDepth >= 2) {
+    // Pattern 17 Hierarchical teams demonstrates bounded 2-level team delegation (depth=1 -> depth=2 <= maxDepth=2)
+    if (input.patternId === '17' && input.maxDepth >= 2) {
       const leadScopeId = 'hier-lead-1';
       input.budget.reserveChildScope({
         parentScopeId: 'root',
@@ -258,25 +258,29 @@ export async function runDelegateByRoleEngine(
           throw err;
         }
         input.budget.settleChildScope(leadScopeId, 'completed');
-        decisions.push('Pattern 19 executed depth=2 hierarchical child budget scopes cleanly');
+        decisions.push('Pattern 17 executed depth=2 hierarchical team budget scopes cleanly');
       } catch (err) {
         input.budget.settleChildScope(leadScopeId, 'cancelled');
         throw err;
       }
     } else {
-      // 04 Orchestrator-workers / 17 Multi-agent / 18 Supervisory
+      // 04 Orchestrator-workers / 17 Hierarchical teams / 18 Hand-off / 19 Agent-as-tool
       const roles =
-        input.patternId === '17'
+        input.patternId === '19'
           ? [
-              { role: 'architect', instr: 'Multi-Agent Architect: Design interfaces and boundaries.' },
-              { role: 'reviewer', instr: 'Multi-Agent Reviewer: Identify risks, tests, and invariants.' },
+              { role: 'specialist-agent', instr: 'Specialist Agent Tool: Execute the delegated subtask only and return a concise result with evidence.' },
             ]
-          : input.patternId === '18'
+          : input.patternId === '17'
             ? [
+                { role: 'team-lead', instr: 'Hierarchical Team Lead: Decompose the objective and coordinate specialist responsibilities.' },
+                { role: 'specialist-reviewer', instr: 'Hierarchical Team Reviewer: Verify the team result, risks, tests, and invariants.' },
+              ]
+          : input.patternId === '18'
+              ? [
                 { role: 'worker', instr: 'Supervised Worker: Draft implementation carefully.' },
                 { role: 'supervisor-check', instr: 'Supervisor Audit: Verify completeness and adherence to scope.' },
               ]
-            : [
+              : [
                 { role: 'worker-analysis', instr: 'Worker A: Analyze constraints and affected modules.' },
               ];
 
