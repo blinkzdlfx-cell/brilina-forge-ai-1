@@ -46,7 +46,7 @@ test('Phase 4: All 20 named patterns (01..20) exist and execute cleanly through 
         maxParallelism: def.defaultMaxParallelism,
         completeModel: async ({ jsonMode }) => {
           calls += 1;
-          if (def.id === '07' && jsonMode && calls === 1) {
+          if (def.id === '11' && jsonMode && calls === 1) {
             return { text: '{"type":"final","output":"ready"}' };
           }
           if (def.id === '09' && jsonMode) {
@@ -97,12 +97,12 @@ test('Phase 4: Pattern 02 Routing uses deterministic fast-path and escalates to 
   assert.ok(ambOut.decisions.some((d) => d.includes('Hybrid LLM router')));
 });
 
-test('Phase 4: Pattern 07 Tool use executes allowlisted JSON envelope calls and blocks non-allowlisted tools', async () => {
+test('Phase 4: Pattern 11 Tool use executes allowlisted JSON envelope calls and blocks non-allowlisted tools', async () => {
   let step = 0;
   let readFilePath = '';
   const out = await executeAgentPattern(
     makeBaseInput({
-      patternId: '07',
+      patternId: '11',
       allowedTools: ['read_repo_file'],
       readRepoFile: async (path) => {
         readFilePath = path;
@@ -153,10 +153,10 @@ test('Phase 4: Pattern 09 Tree-of-Thoughts scores branches, prunes lower-scoring
   assert.ok(out.decisions.some((d) => d.includes('Branch A: Minimal Safe Change')));
 });
 
-test('Phase 4: Pattern 19 Hierarchical enforces nested child scopes depth <= 2 and blocks depth overflow', async () => {
+test('Phase 4: Pattern 17 Hierarchical teams enforces nested child scopes depth <= 2 and blocks depth overflow', async () => {
   const out = await executeAgentPattern(
     makeBaseInput({
-      patternId: '19',
+      patternId: '17',
       maxDepth: 2,
       completeModel: async ({ systemInstruction }) => ({
         text: systemInstruction.slice(0, 48),
