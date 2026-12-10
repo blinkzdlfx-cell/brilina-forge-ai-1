@@ -24,6 +24,7 @@ export interface AgentPatternDefinition {
   description: string;
   defaultMaxCalls: number;
   defaultMaxParallelism: number;
+  /** Capability hint only; actual writes remain gated by permission level and approval checks. */
   supportsRepoWrite: boolean;
 }
 
